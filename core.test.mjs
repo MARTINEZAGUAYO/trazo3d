@@ -276,3 +276,25 @@ test('serialize/deserialize: relleno curvo con triángulos t; t inválido descar
   const bad = JSON.parse(serialize([f], L)); bad.strokes[0].t = [0, 1, 9];
   assert.equal(deserialize(JSON.stringify(bad)).dropped, 1);
 });
+
+import { hsvToHex, hexToHsv, sanitizePresets } from './core.js';
+test('hsvToHex/hexToHsv: ida y vuelta; entrada inválida → null', () => {
+  assert.equal(hsvToHex(0, 1, 1), '#ff0000');
+  assert.equal(hsvToHex(120, 1, 1), '#00ff00');
+  assert.equal(hsvToHex(240, 1, 0.5), '#000080');
+  assert.equal(hsvToHex(0, 0, 1), '#ffffff');
+  assert.equal(hsvToHex(360, 1, 1), '#ff0000');
+  for (const c of ['#1d1d1f', '#ffb347', '#4da3ff', '#000000', '#ffffff']) { const { h, s, v } = hexToHsv(c); assert.equal(hsvToHex(h, s, v), c); }
+  assert.equal(hexToHsv('ffb347').v, 1);
+  assert.equal(hexToHsv('#ggg000'), null);
+  assert.equal(hexToHsv('#fff'), null);
+  assert.equal(hexToHsv(null), null);
+});
+test('sanitizePresets: conserva válidos, descarta inválidos, recorta', () => {
+  const ok = { name: 'A', brush: 'pen', size: 3, color: '#112233', o: 0.5, pressure: true };
+  const out = sanitizePresets([ok, { ...ok, brush: 'x' }, { ...ok, size: -1 }, { ...ok, color: 'red' }, { ...ok, o: 2 }, null, 'x']);
+  assert.deepEqual(out, [ok]);
+  assert.equal(sanitizePresets(Array.from({ length: 40 }, () => ok)).length, 24);
+  assert.deepEqual(sanitizePresets('nope'), []);
+  assert.equal(sanitizePresets([{ ...ok, name: 'x'.repeat(80) }])[0].name.length, 30);
+});

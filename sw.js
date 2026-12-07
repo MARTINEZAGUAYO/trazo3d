@@ -1,5 +1,5 @@
 // Offline: precache de la app + caché en tiempo de ejecución de three.js (CDN con versión fija).
-const CACHE = 'trazo3d-v4';
+const CACHE = 'trazo3d-v5';
 const APP = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -32,6 +32,8 @@ const ICONS = {
   vtop: 'M3 9l9-5 9 5-9 5z', ortho: 'M4 4h16v16H4z M4 12h16 M12 4v16', x: 'M6 6l12 12 M18 6L6 18', plus: 'M12 5v14 M5 12h14',
   line: 'M4 20L20 4', rect: 'M4 6h16v12H4z', ellipse: 'M3 12a9 6 0 1 0 18 0a9 6 0 1 0-18 0', edit: 'M4 20l4-1 11-11-3-3L5 16z',
   magnet: 'M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4', drop: 'M14 4l6 6-2 2-6-6z M12 8l-8 8v4h4l8-8',
+  pressure: 'M3 18c3 0 4-2 6-6s3-6 5-6 3 3 4 6 2 6 3 6 M3 21h18', inject: 'M18 3l3 3 M16 5l3 3 M17.5 6.5l-9 9 M7 13l4 4 M8.5 15.5L4 20',
+  presets: 'M5 4h14v16l-7-4-7 4z',
 };
 const icon = (k) => `<svg viewBox="0 0 24 24"><path d="${ICONS[k]}"/></svg>`;
 $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
@@ -64,9 +66,10 @@ composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight),
 composer.addPass(new OutputPass());
 
 const floorGrid = new THREE.GridHelper(60, 60, 0x1e1e26, 0x141419);
+floorGrid.material.vertexColors = false;
 scene.add(floorGrid);
 const workGrid = new THREE.GridHelper(12, 48, 0x6a6a80, 0x22222b);
-Object.assign(workGrid.material, { transparent: true, opacity: 0.55, depthWrite: false });
+Object.assign(workGrid.material, { transparent: true, opacity: 0.55, depthWrite: false, vertexColors: false });
 scene.add(workGrid);
 
 // Planos espejo (X rojo, Y verde, Z azul), por el origen
@@ -104,10 +107,10 @@ const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'glow', 'shape', 'fill']);
 const state = {
   tool: 'pen', shape: 'line', shapeFill: false, fillGlow: true, snapGrid: false, snapPts: true,
   bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
-  guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false,
+  guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false, inject: false, brush: 'pen', pressure: true, light: true,
   mirror: { on: false, x: true, y: false, z: false },
   size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
-  color: { pen: '#ffffff', ink: '#ffffff', marker: '#ffffff', glow: '#ffb347', shape: '#ffffff', fill: '#ffb347' },
+  color: { pen: '#1d1d1f', ink: '#1d1d1f', marker: '#1d1d1f', glow: '#ffb347', shape: '#1d1d1f', fill: '#ffb347' },
   opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion() },
   activeLayer: 'l1',
@@ -122,6 +125,25 @@ const stack = new CommandStack();
 let live = null, erasing = null, selGesture = null, rec = null, tween = null;
 const frame = { u: new THREE.Vector3(1, 0, 0), v: new THREE.Vector3(0, 1, 0), n: new THREE.Vector3(0, 0, 1), q: new THREE.Quaternion() };
 const workPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+// ---------- Tema claro / oscuro ----------
+const THEMES = {
+  light: { bg: 0xf3f3f1, floor: 0xdcdcd8, work: 0xa8acb8, ink: '#1d1d1f', meta: '#f3f3f1' },
+  dark: { bg: 0x000000, floor: 0x1a1a22, work: 0x55556a, ink: '#ffffff', meta: '#000000' },
+};
+function applyTheme(light) {
+  const T = THEMES[light ? 'light' : 'dark'], other = THEMES[light ? 'dark' : 'light'];
+  state.light = light;
+  document.body.classList.toggle('light', light);
+  $('#dark').checked = !light;
+  document.querySelector('meta[name=theme-color]').content = T.meta;
+  scene.background.setHex(T.bg);
+  floorGrid.material.color.setHex(T.floor); workGrid.material.color.setHex(T.work);
+  floorGrid.material.needsUpdate = workGrid.material.needsUpdate = true;
+  for (const k in state.color) if (state.color[k] === other.ink) state.color[k] = T.ink; // tinta por defecto visible sobre el fondo
+  updateSwatch();
+  requestRender();
+}
 
 // ---------- Render bajo demanda ----------
 let needsRender = true;
@@ -692,7 +714,7 @@ const PRESSURE = {
   pen: (p) => 0.15 + 0.85 * Math.pow(p, 0.8), glow: (p) => 0.15 + 0.85 * Math.pow(p, 0.8),
   ink: (p) => 0.05 + 0.95 * Math.pow(p, 1.5), marker: () => 1, shape: () => 1, fill: () => 0.4,
 };
-const pressureOf = (e, tool) => (e.pointerType === 'pen' ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : 0.6));
+const pressureOf = (e, tool) => (e.pointerType === 'pen' && state.pressure ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : tool === 'fill' ? 0.4 : 0.6));
 const sizeOf = (tool) => state.size[tool] ?? 2;
 function wantsInput(e) {
   if (e.pointerType === 'pen') return true;
@@ -711,12 +733,12 @@ const passThrough = () => state.tool === 'select' || (state.tool === 'guide' && 
 stage.addEventListener('pointerdown', (e) => {
   closePanels();
   if ((live || erasing) && e.pointerType === 'touch') { e.stopPropagation(); return; } // palma
-  if (!wantsInput(e) || (passThrough() && !state.eyedrop)) return; // selección/gizmo: en burbuja
+  if (!wantsInput(e) || (passThrough() && !picking())) return; // selección/gizmo: en burbuja
   e.stopPropagation();
   e.preventDefault();
   try { stage.setPointerCapture(e.pointerId); } catch { /* puntero ya liberado */ }
   hoverDot.visible = false;
-  if (state.eyedrop) { eyedropAt(e); return; }
+  if (picking()) { eyedropAt(e); return; }
   const tool = state.tool;
   if (tool === 'erase') { erasing = { id: e.pointerId, before: new Map(), created: new Set() }; eraseAt(e); return; }
   if (tool === 'anchor') { anchorAt(e); return; }
@@ -751,7 +773,7 @@ function startGuideGesture(e) {
 }
 
 stage.addEventListener('pointerdown', (e) => { // selección con lápiz (tras el gizmo)
-  if (state.tool !== 'select' || !wantsInput(e) || tc.dragging || state.eyedrop) return;
+  if (state.tool !== 'select' || !wantsInput(e) || tc.dragging || picking()) return;
   selGesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false };
 });
 stage.addEventListener('pointermove', (e) => {
@@ -929,16 +951,32 @@ function endSelect(e, cancel) {
   else selected.add(id);
   refreshSelection();
 }
+const picking = () => state.eyedrop || state.inject;
+/** Cuentagotas: toma color y opacidad. Inyector: además tipo de pincel y tamaño. */
 function eyedropAt(e) {
-  state.eyedrop = false;
-  $('#eyedrop').classList.remove('on');
+  const inject = state.inject;
+  setPick(null);
   const hit = pickStroke(e, false);
   if (!hit) { toast('No hay trazo ahí'); return; }
   const d = strokes.get(hit.id).data;
+  if (inject && !FILL_KINDS.has(d.kind)) {
+    const brush = d.kind === 'glow' ? 'glow' : state.brush === 'glow' ? 'pen' : state.brush;
+    const rAvg = d.r.reduce((a, x) => a + x, 0) / d.r.length;
+    state.size[brush] = clamp(Math.round(((2 * rAvg) / worldPerPixel(hit.point)) * 2) / 2, 1, 60);
+    state.color[brush] = d.color; state.opacity[brush] = d.o ?? 1;
+    setBrush(brush);
+    toast('Pincel copiado del trazo');
+    return;
+  }
   const k = colorKey();
   if (k) { state.color[k] = d.color; state.opacity[k] = d.o ?? 1; }
   updateSwatch();
   toast(`Color ${d.color} tomado`);
+}
+function setPick(mode) { // 'eyedrop' | 'inject' | null
+  state.eyedrop = mode === 'eyedrop'; state.inject = mode === 'inject';
+  $('#eyedrop').classList.toggle('on', state.eyedrop); $('#injector').classList.toggle('on', state.inject);
+  if (mode) { closePanels(); toast(mode === 'inject' ? 'Inyector: toca un trazo' : 'Cuentagotas: toca un trazo'); }
 }
 function anchorAt(e) {
   const hit = pickStroke(e, false);
@@ -1050,15 +1088,16 @@ $('#view3d').onclick = () => view([1, 0.6, 1.4]);
 $('#ortho').onclick = () => setOrtho(!state.ortho);
 
 // ---------- UI ----------
-const PANELS = ['planePanel', 'brushPanel', 'layersPanel', 'menu', 'mirrorPanel'];
+const PANELS = ['planePanel', 'brushList', 'colorPanel', 'presetPanel', 'layersPanel', 'menu', 'mirrorPanel'];
 function closePanels(except) { PANELS.forEach((id) => { if (id !== except) $('#' + id).hidden = true; }); }
-$$('[data-panel]').forEach((b) => (b.onclick = () => { const p = $('#' + b.dataset.panel); closePanels(b.dataset.panel); p.hidden = !p.hidden; }));
+$$('[data-panel]').forEach((b) => (b.onclick = () => togglePanel(b.dataset.panel)));
 
 function selectTool(t) {
+  if (t === 'draw') t = state.brush;
+  if (BRUSHES.includes(t)) state.brush = t;
   state.tool = t;
-  $$('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  $('#size').disabled = !(t in state.size);
-  if (t in state.size) $('#size').value = state.size[t];
+  $$('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === (BRUSHES.includes(t) ? 'draw' : t)));
+  syncSize();
   const tags = new Set([t]);
   if (t === 'shape' && state.shapeFill) tags.add('shapefill');
   $$('#subbar .sub').forEach((el) => { el.hidden = !el.dataset.for.split(' ').some((x) => tags.has(x)); });
@@ -1066,17 +1105,38 @@ function selectTool(t) {
   hoverDot.visible = snapDot.visible = false;
   refreshSelection();
 }
-function updateSwatch() {
+const BRUSH_INFO = { pen: ['pen', 'Lápiz'], ink: ['ink', 'Tinta'], marker: ['marker', 'Rotulador'], glow: ['glow', 'Luz'] };
+function syncSize() {
+  const t = state.tool, on = t in state.size;
+  $('#size').disabled = $('#sizeNum').disabled = !on;
+  if (on) { $('#size').value = state.size[t]; $('#sizeNum').value = state.size[t]; } else $('#sizeNum').value = '';
+}
+function setBrush(b) {
+  state.brush = b;
+  $('#brushType').innerHTML = icon(BRUSH_INFO[b][0]);
+  $('#brushType').title = `Pincel: ${BRUSH_INFO[b][1]} (toca o arrastra arriba/abajo)`;
+  $$('#brushes [data-brush]').forEach((x) => x.classList.toggle('on', x.dataset.brush === b));
+  selectTool(b);
+  saveViewSoon();
+}
+let wheelHsv = { h: 0, s: 0, v: 0 };
+function currentColor() {
   const k = colorKey();
   const first = selected.size ? selData()[0] : null;
-  const c = k ? state.color[k] : first ? first.color : '#555560';
-  const o = k ? state.opacity[k] : first ? first.o ?? 1 : 1;
+  return { c: k ? state.color[k] : first ? first.color : '#8d8d99', o: k ? state.opacity[k] : first ? first.o ?? 1 : 1 };
+}
+function updateSwatch() {
+  const { c, o } = currentColor();
   $('#swatch').style.background = c;
   $('#swatch').style.opacity = 0.3 + 0.7 * o;
-  $('#color').value = c;
-  $('#opacity').value = o;
-  $('#opacityOut').value = `${Math.round(o * 100)}%`;
+  $('#opacity').value = Math.round(o * 100);
+  $('#opacityNum').value = Math.round(o * 100);
+  if (document.activeElement !== $('#hex')) $('#hex').value = c;
   $$('#swatches button').forEach((b) => b.classList.toggle('on', b.dataset.c === c));
+  const hsv = hexToHsv(c);
+  if (hsv && hsvToHex(wheelHsv.h, wheelHsv.s, wheelHsv.v) !== c) wheelHsv = { ...hsv, h: hsv.s > 0 ? hsv.h : wheelHsv.h };
+  if (!$('#colorPanel').hidden) drawWheel();
+  saveViewSoon();
 }
 function applyBrush(patch) { // color/opacidad a la herramienta actual, o a la selección
   const k = colorKey();
@@ -1089,14 +1149,130 @@ function applyBrush(patch) { // color/opacidad a la herramienta actual, o a la s
   }
   updateSwatch();
 }
-const PALETTE = ['#ffffff', '#cfcfd6', '#8d8d99', '#ffb347', '#ffd98a', '#ff6b4a', '#ff9ec7', '#4da3ff', '#7be0a0', '#c58cff'];
+const PALETTE = ['#1d1d1f', '#5b5b66', '#a3a3ad', '#ffffff', '#ffb347', '#ff6b4a', '#e8384f', '#ff9ec7', '#c58cff', '#4da3ff', '#2bb5a0', '#7be0a0'];
 $('#swatches').innerHTML = PALETTE.map((c) => `<button data-c="${c}" style="background:${c}" title="${c}"></button>`).join('');
 $('#swatches').onclick = (e) => { const c = e.target.dataset.c; if (c) applyBrush({ color: c }); };
-$('#color').onchange = (e) => applyBrush({ color: e.target.value });
-$('#opacity').onchange = (e) => applyBrush({ o: +e.target.value });
-$('#opacity').oninput = (e) => { $('#opacityOut').value = `${Math.round(e.target.value * 100)}%`; };
-$('#stab').oninput = (e) => { state.stab = +e.target.value; $('#stabOut').value = `${Math.round(state.stab * 100)}%`; };
-$('#eyedrop').onclick = (e) => { state.eyedrop = !state.eyedrop; e.currentTarget.classList.toggle('on', state.eyedrop); if (state.eyedrop) { closePanels(); toast('Toca un trazo con el lápiz'); } };
+$('#opacity').onchange = (e) => applyBrush({ o: +e.target.value / 100 });
+$('#opacity').oninput = (e) => { $('#opacityNum').value = e.target.value; };
+$('#opacityNum').onchange = (e) => { const v = clamp(Math.round(+e.target.value || 100), 5, 100); applyBrush({ o: v / 100 }); };
+$('#stab').oninput = (e) => { state.stab = +e.target.value; $('#stabOut').value = `${Math.round(state.stab * 100)}%`; saveViewSoon(); };
+$('#eyedrop').onclick = () => setPick(state.eyedrop ? null : 'eyedrop');
+$('#injector').onclick = () => setPick(state.inject ? null : 'inject');
+$('#pressure').onclick = () => { state.pressure = !state.pressure; syncPressure(); toast(state.pressure ? 'Presión activada' : 'Presión desactivada'); saveViewSoon(); };
+const syncPressure = () => $('#pressure').classList.toggle('on', state.pressure);
+$('#hex').onchange = (e) => { const h = hexToHsv(e.target.value); if (!h) { toast('Código hex inválido (#rrggbb)'); updateSwatch(); return; } applyBrush({ color: hsvToHex(h.h, h.s, h.v) }); };
+
+// Lista de pinceles
+$('#brushes').innerHTML = BRUSHES.map((b) => `<button data-brush="${b}">${icon(BRUSH_INFO[b][0])}${BRUSH_INFO[b][1]}</button>`).join('');
+$('#brushes').onclick = (e) => { const b = e.target.closest('[data-brush]'); if (b) { setBrush(b.dataset.brush); closePanels(); } };
+// Arrastrar el icono del pincel arriba/abajo cambia de pincel; un toque abre la lista
+dragGesture($('#brushType'), (dx, dy, st) => {
+  const step = Math.trunc(-dy / 28);
+  if (step !== st.applied) { const i = BRUSHES.indexOf(st.start); setBrush(BRUSHES[(((i + step) % 4) + 4) % 4]); st.applied = step; }
+}, (st) => { st.start = state.brush; st.applied = 0; });
+// Color activo: toque → rueda; arrastrar ↔ saturación, ↕ brillo
+dragGesture($('#activeColor'), (dx, dy, st) => {
+  const s = clamp(st.hsv.s + dx / 160, 0, 1), v = clamp(st.hsv.v - dy / 160, 0, 1);
+  liveColor(hsvToHex(st.hsv.h, s, v));
+}, (st) => { st.hsv = hexToHsv(currentColor().c) || { h: 0, s: 0, v: 0 }; }, () => commitLiveColor(), () => togglePanel('colorPanel'));
+/** Arrastre con umbral sobre un botón; sin arrastre = toque normal (onTap o su data-panel). */
+function dragGesture(el, onMove, onStart, onEnd, onTap) {
+  let st = null;
+  el.addEventListener('pointerdown', (e) => { st = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: false }; onStart?.(st); try { el.setPointerCapture(e.pointerId); } catch { /* sin captura */ } });
+  el.addEventListener('pointermove', (e) => {
+    if (!st || e.pointerId !== st.id) return;
+    const dx = e.clientX - st.x, dy = e.clientY - st.y;
+    if (!st.moved && Math.hypot(dx, dy) < 8) return;
+    st.moved = true; onMove(dx, dy, st);
+  });
+  const end = (e) => { if (!st || e.pointerId !== st.id) return; const moved = st.moved; st = null; if (moved) { onEnd?.(); el.dataset.dragged = '1'; setTimeout(() => delete el.dataset.dragged, 0); } };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  el.addEventListener('click', (e) => { if (el.dataset.dragged) { e.stopImmediatePropagation(); e.preventDefault(); return; } if (onTap) onTap(); }, true);
+}
+function togglePanel(id) { const p = $('#' + id); closePanels(id); p.hidden = !p.hidden; if (id === 'colorPanel' && !p.hidden) drawWheel(); if (id === 'presetPanel' && !p.hidden) renderPresets(); }
+// Cambios de color en vivo: a la herramienta al momento; a la selección, un solo comando al soltar
+let liveColorVal = null;
+function liveColor(c) {
+  liveColorVal = c;
+  const k = colorKey();
+  if (k) { state.color[k] = c; updateSwatch(); }
+  else { $('#swatch').style.background = c; $('#hex').value = c; }
+}
+function commitLiveColor() { if (liveColorVal) { const c = liveColorVal; liveColorVal = null; applyBrush({ color: c }); } }
+
+// Rueda de color: anillo de tono + cuadrado saturación/brillo
+const wheel = $('#wheel'), wctx = wheel.getContext('2d');
+const W2 = wheel.width / 2, RO = W2 - 4, RI = RO - 34, SQ = RI * Math.SQRT2 - 16;
+let ringImg = null;
+function drawWheel() {
+  if (!ringImg) {
+    ringImg = wctx.createImageData(wheel.width, wheel.height);
+    for (let y = 0; y < wheel.height; y++) for (let x = 0; x < wheel.width; x++) {
+      const dx = x - W2, dy = y - W2, r = Math.hypot(dx, dy);
+      if (r > RO || r < RI) continue;
+      const hex = hsvToHex(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360, 1, 1), o = (y * wheel.width + x) * 4;
+      ringImg.data.set([parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16), 255 * clamp(Math.min(RO - r, r - RI), 0, 1)], o);
+    }
+  }
+  wctx.clearRect(0, 0, wheel.width, wheel.height);
+  wctx.putImageData(ringImg, 0, 0);
+  const x0 = W2 - SQ / 2, y0 = W2 - SQ / 2;
+  const gs = wctx.createLinearGradient(x0, 0, x0 + SQ, 0);
+  gs.addColorStop(0, '#fff'); gs.addColorStop(1, hsvToHex(wheelHsv.h, 1, 1));
+  wctx.fillStyle = gs; wctx.fillRect(x0, y0, SQ, SQ);
+  const gv = wctx.createLinearGradient(0, y0, 0, y0 + SQ);
+  gv.addColorStop(0, 'rgba(0,0,0,0)'); gv.addColorStop(1, '#000');
+  wctx.fillStyle = gv; wctx.fillRect(x0, y0, SQ, SQ);
+  const mark = (x, y) => { wctx.lineWidth = 4; wctx.strokeStyle = '#fff'; wctx.beginPath(); wctx.arc(x, y, 10, 0, 7); wctx.stroke(); wctx.lineWidth = 1.5; wctx.strokeStyle = '#000'; wctx.stroke(); };
+  const a = (wheelHsv.h * Math.PI) / 180, rm = (RO + RI) / 2;
+  mark(W2 + Math.cos(a) * rm, W2 + Math.sin(a) * rm);
+  mark(x0 + wheelHsv.s * SQ, y0 + (1 - wheelHsv.v) * SQ);
+}
+let wheelDrag = null;
+function wheelAt(e) {
+  const r = wheel.getBoundingClientRect(), k = wheel.width / r.width;
+  const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, dx = x - W2, dy = y - W2;
+  if (!wheelDrag) wheelDrag = Math.hypot(dx, dy) >= RI - 2 ? 'hue' : 'sv';
+  if (wheelDrag === 'hue') wheelHsv.h = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+  else { wheelHsv.s = clamp((x - (W2 - SQ / 2)) / SQ, 0, 1); wheelHsv.v = clamp(1 - (y - (W2 - SQ / 2)) / SQ, 0, 1); }
+  liveColor(hsvToHex(wheelHsv.h, wheelHsv.s, wheelHsv.v));
+  drawWheel();
+}
+wheel.addEventListener('pointerdown', (e) => { wheelDrag = null; try { wheel.setPointerCapture(e.pointerId); } catch { /* sin captura */ } wheelAt(e); });
+wheel.addEventListener('pointermove', (e) => { if (wheelDrag) wheelAt(e); });
+const wheelEnd = () => { if (wheelDrag) { wheelDrag = null; commitLiveColor(); } };
+wheel.addEventListener('pointerup', wheelEnd); wheel.addEventListener('pointercancel', wheelEnd);
+
+// Pinceles guardados (localStorage, validados al leer)
+const PRESET_KEY = 'trazo3d-presets';
+const DEFAULT_PRESETS = [
+  { name: 'Boceto fino', brush: 'pen', size: 2, color: '#1d1d1f', o: 0.85, pressure: true },
+  { name: 'Tinta', brush: 'ink', size: 4, color: '#1d1d1f', o: 1, pressure: true },
+  { name: 'Rotulador gris', brush: 'marker', size: 8, color: '#a3a3ad', o: 0.6, pressure: false },
+  { name: 'Luz naranja', brush: 'glow', size: 14, color: '#ffb347', o: 1, pressure: true },
+];
+function loadPresets() { try { const raw = localStorage.getItem(PRESET_KEY); return raw === null ? DEFAULT_PRESETS.slice() : sanitizePresets(JSON.parse(raw)); } catch { return DEFAULT_PRESETS.slice(); } }
+function storePresets(list) { try { localStorage.setItem(PRESET_KEY, JSON.stringify(list)); } catch { toast('No se pudieron guardar los pinceles'); } }
+function renderPresets() {
+  const list = loadPresets();
+  $('#presetList').innerHTML = list.length ? list.map((p, i) => `<div class="preset"><button class="use" data-i="${i}">${icon(BRUSH_INFO[p.brush][0])}<span class="dot" style="background:${p.color};opacity:${0.3 + 0.7 * p.o}"></span>${p.name.replace(/[<>&"]/g, '')} <small>${p.size}px</small></button><button data-del="${i}" title="Borrar">${icon('x')}</button></div>`).join('') : '<div class="help">Sin pinceles guardados</div>';
+}
+$('#presetList').onclick = (e) => {
+  const use = e.target.closest('[data-i]'), del = e.target.closest('[data-del]');
+  const list = loadPresets();
+  if (del) { list.splice(+del.dataset.del, 1); storePresets(list); renderPresets(); return; }
+  if (!use) return;
+  const p = list[+use.dataset.i];
+  Object.assign(state, { pressure: p.pressure });
+  state.size[p.brush] = p.size; state.color[p.brush] = p.color; state.opacity[p.brush] = p.o;
+  syncPressure(); setBrush(p.brush); closePanels(); toast(`Pincel: ${p.name}`);
+};
+$('#savePreset').onclick = () => {
+  const b = state.brush, list = loadPresets();
+  const name = `${BRUSH_INFO[b][1]} ${state.size[b]}px`;
+  list.unshift({ name, brush: b, size: state.size[b], color: state.color[b], o: state.opacity[b], pressure: state.pressure });
+  storePresets(sanitizePresets(list)); renderPresets(); toast('Pincel guardado');
+};
 
 $$('#tools [data-tool]').forEach((b) => (b.onclick = () => selectTool(b.dataset.tool)));
 $$('#planes [data-plane]').forEach((b) => (b.onclick = () => usePlane(b.dataset.plane)));
@@ -1122,7 +1298,8 @@ function syncMirror() {
   updateHelpers();
   saveViewSoon();
 }
-$('#size').oninput = (e) => { if (state.tool in state.size) state.size[state.tool] = +e.target.value; };
+$('#size').oninput = (e) => { if (state.tool in state.size) { state.size[state.tool] = +e.target.value; $('#sizeNum').value = e.target.value; saveViewSoon(); } };
+$('#sizeNum').onchange = (e) => { if (state.tool in state.size) { state.size[state.tool] = clamp(Math.round((+e.target.value || 1) * 2) / 2, 1, 60); syncSize(); saveViewSoon(); } };
 $$('#subbar [data-shape]').forEach((b) => (b.onclick = () => setShape(b.dataset.shape)));
 function setShape(s) { state.shape = s; $$('#subbar [data-shape]').forEach((b) => b.classList.toggle('on', b.dataset.shape === s)); updateSwatch(); }
 $('#shapeFill').onclick = (e) => { state.shapeFill = !state.shapeFill; e.currentTarget.classList.toggle('on', state.shapeFill); selectTool(state.tool); };
@@ -1161,6 +1338,7 @@ $('#delGuide').onclick = () => { const g = guideById(state.activeGuide); if (g) 
 $('#undo').onclick = undo;
 $('#redo').onclick = redo;
 $('#bloom').onchange = (e) => { state.bloom = e.target.checked; requestRender(); };
+$('#dark').onchange = (e) => applyTheme(!e.target.checked);
 $('#grid').onchange = () => updateHelpers();
 $('#fingerDraw').onchange = (e) => { state.fingerDraw = e.target.checked; };
 $('#clearAll').onclick = () => {
@@ -1367,9 +1545,21 @@ const saveViewSoon = debounce(() => {
     cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
     plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
     mirror: { ...state.mirror },
+    brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, pressure: state.pressure, stab: state.stab, light: state.light },
   }).catch(() => {});
 }, 800);
 
+/** Ajustes de pincel guardados (validados campo a campo; lo inválido se ignora). */
+function restoreBrush(b) {
+  if (!b || typeof b !== 'object') return;
+  for (const k in state.size) if (Number.isFinite(b.size?.[k])) state.size[k] = clamp(b.size[k], 1, 60);
+  for (const k in state.color) if (/^#[0-9a-f]{6}$/i.test(b.color?.[k])) state.color[k] = b.color[k];
+  for (const k in state.opacity) if (Number.isFinite(b.opacity?.[k])) state.opacity[k] = clamp(b.opacity[k], 0.05, 1);
+  if (typeof b.pressure === 'boolean') state.pressure = b.pressure;
+  if (Number.isFinite(b.stab)) { state.stab = clamp(b.stab, 0, 0.95); $('#stab').value = state.stab; $('#stabOut').value = `${Math.round(state.stab * 100)}%`; }
+  if (BRUSHES.includes(b.brush)) state.brush = b.brush;
+  if (typeof b.light === 'boolean') state.light = b.light;
+}
 async function restore() {
   try {
     const text = await kv('readonly', 'doc');
@@ -1394,9 +1584,13 @@ async function restore() {
       if (layerById(v.activeLayer)) state.activeLayer = v.activeLayer;
       if (guideById(v.activeGuide)) state.activeGuide = v.activeGuide;
       if (v.mirror) Object.assign(state.mirror, v.mirror);
+      restoreBrush(v.brush);
     }
   } catch (e) { toast('No se pudo cargar el dibujo guardado: ' + e.message); }
   restored = true;
+  applyTheme(state.light);
+  syncPressure();
+  setBrush(state.brush);
   syncMirror();
   updatePlane();
   renderLayers();
@@ -1412,7 +1606,8 @@ setEraseMode('partial');
 setGuideMode('draw', false);
 $('#fillGlow').classList.toggle('on', state.fillGlow);
 updatePlane();
-selectTool('pen');
+applyTheme(true);
+setBrush('pen');
 restore();
 
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});

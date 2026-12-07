@@ -442,3 +442,27 @@ export function deserialize(text) {
   return { strokes, layers, guides, dropped, reassigned };
 }
 export { IDENTITY };
+
+// ---------- Color y pinceles guardados ----------
+/** h ∈ [0,360], s,v ∈ [0,1] → '#rrggbb'. */
+export function hsvToHex(h, s, v) {
+  const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return '#' + [f(5), f(3), f(1)].map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255).toString(16).padStart(2, '0')).join('');
+}
+/** '#rrggbb' (con o sin #) → {h,s,v}; inválido → null. */
+export function hexToHsv(hex) {
+  const m = typeof hex === 'string' && /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+  const v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = d === 0 ? 0 : v === r ? 60 * (((g - b) / d + 6) % 6) : v === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return { h, s: v === 0 ? 0 : d / v, v };
+}
+export const BRUSHES = ['pen', 'ink', 'marker', 'glow'];
+/** Pinceles guardados (entrada hostil de localStorage): valida y recorta a 24. */
+export function sanitizePresets(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((p) => p && typeof p === 'object' && typeof p.name === 'string' && BRUSHES.includes(p.brush)
+    && isNum(p.size) && p.size >= 1 && p.size <= 60 && /^#[0-9a-f]{6}$/i.test(p.color) && isNum(p.o) && p.o > 0 && p.o <= 1)
+    .slice(0, 24).map((p) => ({ name: p.name.slice(0, 30), brush: p.brush, size: p.size, color: p.color.toLowerCase(), o: p.o, pressure: p.pressure !== false }));
+}
