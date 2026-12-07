@@ -492,3 +492,16 @@ export function strokeStyle(kind, mat, pat) {
     pt: (mat === 'flat' || mat === 'shaded') && pat && PATTERNS.includes(pat.t) ? { t: pat.t, k: pat.k, a: pat.a, c: pat.c } : undefined,
   };
 }
+/**
+ * Sol direccional que encuadra la caja [min,max] (incluye suelo y=0). az: azimut ° (0 = +z, 90 = +x), el: elevación ° ∈ [0,90].
+ * post: {dir (unitario hacia el sol), target, pos, half (semilado de la cámara ortográfica de sombras), near, far}.
+ */
+export function fitSun(min, max, az, el) {
+  if (!(el >= 0 && el <= 90) || !isNum(az)) throw new Error('fitSun: ángulos inválidos');
+  const lo = [min[0], Math.min(min[1], 0), min[2]], hi = [max[0], Math.max(max[1], 0), max[2]];
+  const target = lo.map((x, i) => (x + hi[i]) / 2);
+  const R = Math.max(1, 0.5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+  const a = (az * Math.PI) / 180, e = (el * Math.PI) / 180;
+  const dir = [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)];
+  return { dir, target, pos: target.map((x, i) => x + dir[i] * R * 2), half: R * 1.05, near: R * 0.5, far: R * 3.5 };
+}

@@ -329,3 +329,13 @@ test('strokeStyle: material → tipo y campos; patrón solo donde aplica', () =>
   assert.deepEqual(strokeStyle('pen', 'cutout', P), { kind: 'pen', mt: 'cutout', pt: undefined });
   for (const m of ['flat', 'shaded', 'glow', 'cutout']) for (const k of ['pen', 'fill']) { const s = strokeStyle(k, m, P); assert.ok(validStyle(s.kind, s.mt, s.pt)); }
 });
+import { fitSun } from './core.js';
+test('fitSun: el volumen de sombra cubre la caja y el suelo; dirección por azimut/elevación', () => {
+  const f = fitSun([-1, 0, -1], [1, 2, 1], 0, 90); // sol cenital
+  assert.ok(nearV(f.target, [0, 1, 0]));
+  assert.ok(nearV(f.dir, [0, 1, 0], 1e-9));
+  assert.ok(f.pos[1] > 2 && f.half >= Math.hypot(1, 1, 1) && f.far > f.near && f.near > 0);
+  const g = fitSun([0, 0, 0], [0, 0, 0], 90, 0); // caja vacía/degenerada → radio mínimo
+  assert.ok(g.half >= 1 && nearV(g.dir, [1, 0, 0], 1e-9));
+  assert.throws(() => fitSun([0, 0, 0], [1, 1, 1], 0, 91));
+});

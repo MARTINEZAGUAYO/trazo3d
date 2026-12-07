@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -43,6 +43,8 @@ const stage = $('#stage');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 stage.appendChild(renderer.domElement);
 const canvas = renderer.domElement;
 const scene = new THREE.Scene();
@@ -87,7 +89,33 @@ for (const [k, color] of [['x', 0xff5050], ['y', 0x50ff78], ['z', 0x50a0ff]]) {
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.8);
 sun.position.set(3, 6, 4);
-scene.add(sun);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun, sun.target);
+// Suelo que solo muestra sombras (y = 0)
+const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.22, depthWrite: false }));
+shadowFloor.rotation.x = -Math.PI / 2;
+shadowFloor.receiveShadow = true;
+shadowFloor.renderOrder = -1;
+scene.add(shadowFloor);
+/** Sombras como en Feather: solo los trazos «sombreados» proyectan y reciben. El sol encuadra lo dibujado. */
+let shadowDirty = true;
+function fitShadows() {
+  shadowDirty = false;
+  const box = new THREE.Box3();
+  for (const { data, mesh } of strokes.values()) if (data.mt === 'shaded' && mesh.visible) box.expandByObject(mesh);
+  const f = box.isEmpty() ? fitSun([-1, 0, -1], [1, 1, 1], state.sun.az, state.sun.el) : fitSun(box.min.toArray(), box.max.toArray(), state.sun.az, state.sun.el);
+  sun.position.fromArray(f.pos);
+  sun.target.position.fromArray(f.target);
+  sun.target.updateMatrixWorld();
+  const c = sun.shadow.camera;
+  Object.assign(c, { left: -f.half, right: f.half, top: f.half, bottom: -f.half, near: f.near, far: f.far });
+  c.updateProjectionMatrix();
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = f.half * 0.004;
+  renderer.shadowMap.enabled = state.shadows;
+  shadowFloor.visible = state.shadows;
+}
 
 const strokeRoot = new THREE.Group();
 scene.add(strokeRoot);
@@ -122,6 +150,7 @@ const state = {
   pat: { pen: { ...NO_PATTERN }, ink: { ...NO_PATTERN }, marker: { ...NO_PATTERN }, glow: { ...NO_PATTERN }, shape: { ...NO_PATTERN }, fill: { ...NO_PATTERN } },
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion() },
   activeLayer: 'l1',
+  shadows: true, sun: { az: 35, el: 55 },
 };
 let layers = [defaultLayer()];
 let guides = [];
@@ -167,6 +196,7 @@ renderer.setAnimationLoop((t) => {
   if (live && live.dirty) refreshLive();
   if (!needsRender) return;
   needsRender = false;
+  if (shadowDirty) fitShadows();
   draw();
 });
 function fitOrtho(h) {
@@ -524,6 +554,8 @@ function geometry(d) {
 function addStroke(d) {
   if (!layerById(d.layer)) d = { ...d, layer: layers[0].id };
   const mesh = new THREE.Mesh(geometry(d), matFor(d));
+  mesh.castShadow = mesh.receiveShadow = d.mt === 'shaded';
+  if (d.mt === 'shaded') shadowDirty = true;
   mesh.userData.id = d.id;
   groupFor(d.layer).add(mesh);
   strokes.set(d.id, { data: d, mesh });
@@ -534,6 +566,7 @@ function removeStroke(id) {
   s.mesh.parent.remove(s.mesh);
   s.mesh.geometry.dispose();
   strokes.delete(id);
+  if (s.data.mt === 'shaded') shadowDirty = true;
 }
 
 // ---------- Comandos (toda mutación del documento pasa por aquí) ----------
@@ -965,7 +998,7 @@ function refreshLive() {
   live.dirty = false;
   const g = geometry(live.data);
   if (live.mesh) { live.mesh.geometry.dispose(); live.mesh.geometry = g; }
-  else { live.mesh = new THREE.Mesh(g, matFor(live.data)); strokeRoot.add(live.mesh); }
+  else { live.mesh = new THREE.Mesh(g, matFor(live.data)); live.mesh.castShadow = live.mesh.receiveShadow = live.data.mt === 'shaded'; strokeRoot.add(live.mesh); }
   requestRender();
 }
 
@@ -1450,6 +1483,13 @@ $('#undo').onclick = undo;
 $('#redo').onclick = redo;
 $('#bloom').onchange = (e) => { state.bloom = e.target.checked; requestRender(); };
 $('#dark').onchange = (e) => applyTheme(!e.target.checked);
+$('#shadows').onchange = (e) => { state.shadows = e.target.checked; shadowDirty = true; requestRender(); saveViewSoon(); };
+for (const k of ['az', 'el']) $('#sun' + k).oninput = (e) => { state.sun[k] = +e.target.value; syncSun(); shadowDirty = true; requestRender(); saveViewSoon(); };
+function syncSun() {
+  $('#shadows').checked = state.shadows;
+  $('#sunaz').value = state.sun.az; $('#sunazOut').value = `${state.sun.az}°`;
+  $('#sunel').value = state.sun.el; $('#sunelOut').value = `${state.sun.el}°`;
+}
 $('#grid').onchange = () => updateHelpers();
 $('#fingerDraw').onchange = (e) => { state.fingerDraw = e.target.checked; };
 $('#clearAll').onclick = () => {
@@ -1655,7 +1695,7 @@ const saveViewSoon = debounce(() => {
   kv('readwrite', 'view', {
     cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
     plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
-    mirror: { ...state.mirror },
+    mirror: { ...state.mirror }, shadows: state.shadows, sun: { ...state.sun },
     brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, mat: { ...state.mat }, pat: JSON.parse(JSON.stringify(state.pat)), pressure: state.pressure, stab: state.stab, light: state.light },
   }).catch(() => {});
 }, 800);
@@ -1698,10 +1738,15 @@ async function restore() {
       if (guideById(v.activeGuide)) state.activeGuide = v.activeGuide;
       if (v.mirror) Object.assign(state.mirror, v.mirror);
       restoreBrush(v.brush);
+      if (typeof v.shadows === 'boolean') state.shadows = v.shadows;
+      if (Number.isFinite(v.sun?.az)) state.sun.az = clamp(v.sun.az, -180, 180);
+      if (Number.isFinite(v.sun?.el)) state.sun.el = clamp(v.sun.el, 5, 90);
     }
   } catch (e) { toast('No se pudo cargar el dibujo guardado: ' + e.message); }
   restored = true;
   applyTheme(state.light);
+  syncSun();
+  shadowDirty = true;
   syncPressure();
   setBrush(state.brush);
   syncMirror();
