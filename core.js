@@ -3,17 +3,25 @@
 
 export const EPS = 1e-9;
 
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
 const len = (a) => Math.hypot(a[0], a[1], a[2]);
-const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
-const norm = (a) => { const l = len(a); return l > EPS ? scale(a, 1 / l) : null; };
+export const norm = (a) => { const l = len(a); return l > EPS ? scale(a, 1 / l) : null; };
+export const dist = (a, b) => len(sub(a, b));
 
 /** Vector unitario perpendicular a v (v unitario). */
 function anyPerp(v) {
   const t = Math.abs(v[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   return norm(cross(v, t));
+}
+
+/** Base ortonormal del plano: u horizontal si es posible, v = n×u. pre: n unitario. */
+export function planeBasis(n) {
+  const u = Math.abs(n[1]) < 0.9 ? norm(cross([0, 1, 0], n)) : norm(cross(n, [0, 0, 1]));
+  return { u, v: cross(n, u) };
 }
 
 /**
@@ -24,9 +32,8 @@ function anyPerp(v) {
 export function buildTube(pts, radii, n, segs = 6) {
   if (pts.length === 0 || pts.length !== radii.length) throw new Error('buildTube: entrada inválida');
   if (pts.length === 1) { // punto aislado → segmento mínimo
-    const u = anyPerp(n) || [1, 0, 0];
-    const d = scale(u, radii[0] * 0.5);
-    pts = [sub(pts[0], d), [pts[0][0] + d[0], pts[0][1] + d[1], pts[0][2] + d[2]]];
+    const d = scale(anyPerp(n) || [1, 0, 0], radii[0] * 0.5);
+    pts = [sub(pts[0], d), add(pts[0], d)];
     radii = [radii[0], radii[0]];
   }
   const N = pts.length;
@@ -35,10 +42,9 @@ export function buildTube(pts, radii, n, segs = 6) {
   let prevT = null;
   for (let i = 0; i < N; i++) {
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N - 1, i + 1)];
-    let T = norm(sub(b, a)) || prevT || anyPerp(n);
+    const T = norm(sub(b, a)) || prevT || anyPerp(n);
     prevT = T;
-    // u: normal del plano proyectada ⟂ T (estable: el trazo yace en el plano)
-    let u = norm(sub(n, scale(T, dot(n, T)))) || anyPerp(T);
+    const u = norm(sub(n, scale(T, dot(n, T)))) || anyPerp(T); // normal del plano ⟂ T: marco estable
     const v = cross(T, u);
     const r = radii[i];
     for (let k = 0; k < segs; k++) {
@@ -72,18 +78,68 @@ export function smooth(prev, raw, alpha) {
   return [prev[0] + (raw[0] - prev[0]) * alpha, prev[1] + (raw[1] - prev[1]) * alpha, prev[2] + (raw[2] - prev[2]) * alpha];
 }
 
-export const dist = (a, b) => len(sub(a, b));
+/** Afinado de extremos (tinta). frac∈(0,0.5]: fracción del trazo que se afina en cada punta. */
+export function taper(radii, frac = 0.25) {
+  const N = radii.length;
+  if (N < 3) return radii.slice();
+  const k = Math.max(1, N * frac);
+  return radii.map((r, i) => {
+    const t = Math.min(1, Math.min(i, N - 1 - i) / k);
+    return r * (0.1 + 0.9 * t * t * (3 - 2 * t));
+  });
+}
 
-/** Línea recta a→b muestreada cada `step` (≥2 puntos). pre: step > 0. */
-export function lineBetween(a, b, step) {
-  if (!(step > 0)) throw new Error('lineBetween: step debe ser > 0');
-  const n = Math.max(2, Math.min(512, Math.ceil(dist(a, b) / step) + 1));
+// ---- Formas en el plano (a, b: esquinas opuestas; n: normal unitaria) ----
+function planeDelta(a, b, n) {
+  const { u, v } = planeBasis(n);
+  const d = sub(b, a);
+  return { u, v, du: dot(d, u), dv: dot(d, v) };
+}
+/** Rectángulo cerrado (5 puntos, último = primero), proyectado al plano que pasa por a. */
+export function rectPoints(a, b, n) {
+  const { u, v, du, dv } = planeDelta(a, b, n);
+  const c1 = add(a, scale(u, du)), c3 = add(a, scale(v, dv)), c2 = add(c1, scale(v, dv));
+  return [a.slice(), c1, c2, c3, a.slice()];
+}
+/** Elipse inscrita en el rectángulo a-b, cerrada (segs+1 puntos). */
+export function ellipsePoints(a, b, n, segs = 48) {
+  const { u, v, du, dv } = planeDelta(a, b, n);
+  const c = add(a, add(scale(u, du / 2), scale(v, dv / 2)));
   const out = [];
-  for (let i = 0; i < n; i++) {
-    const t = i / (n - 1);
-    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+  for (let i = 0; i <= segs; i++) {
+    const t = ((i % segs) / segs) * Math.PI * 2;
+    out.push(add(c, add(scale(u, Math.cos(t) * du / 2), scale(v, Math.sin(t) * dv / 2))));
   }
   return out;
+}
+
+// ---- Transformaciones de trazos (devuelven copia; ids según parámetro) ----
+/** Matriz afín 4x4 columna-mayor (como three.js Matrix4.elements). Normal vía cofactor (inversa-transpuesta). */
+export function transformStroke(d, m, id = d.id) {
+  const tp = (p) => [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]];
+  const a = [m[0], m[1], m[2]], b = [m[4], m[5], m[6]], c = [m[8], m[9], m[10]];
+  const bc = cross(b, c), ca = cross(c, a), ab = cross(a, b);
+  const det = dot(a, bc);
+  if (Math.abs(det) < 1e-12) throw new Error('transformStroke: matriz degenerada');
+  const n = norm(add(add(scale(bc, d.n[0]), scale(ca, d.n[1])), scale(ab, d.n[2])));
+  const k = Math.cbrt(Math.abs(det));
+  return { ...d, id, n, pts: d.pts.map(tp), r: d.r.map((r) => r * k) };
+}
+/** Refleja respecto al plano {p: n·p = c}. pre: n unitario. */
+export function mirrorStroke(d, n, c, id) {
+  const ref = (p) => sub(p, scale(n, 2 * (dot(n, p) - c)));
+  const nn = sub(d.n, scale(n, 2 * dot(n, d.n)));
+  return { ...d, id, n: nn, pts: d.pts.map(ref), r: d.r.slice() };
+}
+
+/** Candidato más cercano en pantalla. cands: [{x,y,p}]. Devuelve p o null. */
+export function nearest2D(cands, x, y, maxPx) {
+  let best = null, bd = maxPx * maxPx;
+  for (const c of cands) {
+    const d = (c.x - x) ** 2 + (c.y - y) ** 2;
+    if (d <= bd) { bd = d; best = c.p; }
+  }
+  return best;
 }
 
 /** Pila do/undo. cmd = {do(), undo()}. */
@@ -99,35 +155,52 @@ export class CommandStack {
 
 // ---- Serialización ----
 export const FORMAT = 'trazo3d';
-export const VERSION = 1;
+export const VERSION = 2;
+export const TUBE_KINDS = new Set(['pen', 'glow']);
+export const FILL_KINDS = new Set(['fill', 'fillglow']);
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
-const KINDS = new Set(['pen', 'glow']);
+export const defaultLayer = () => ({ id: 'l1', name: 'Capa 1', visible: true, locked: false });
 
-/** Stroke: {id, kind, color:'#rrggbb', n:[3], pts:[[3]...], r:[...]} → JSON compacto. */
-export function serialize(strokes) {
+/** Stroke: {id, kind, color:'#rrggbb', layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos)}. */
+export function serialize(strokes, layers) {
   const q = (x) => Math.round(x * 1e4) / 1e4;
   return JSON.stringify({
     format: FORMAT, version: VERSION,
-    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q) })),
+    layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
+    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q) })),
   });
 }
 
-/** Entrada hostil: valida cada trazo; descarta inválidos y los cuenta. Formato ajeno → error. */
+function validStroke(s) {
+  if (!s || typeof s.id !== 'string' || !/^#[0-9a-f]{6}$/i.test(s.color)) return false;
+  if (!Array.isArray(s.n) || s.n.length !== 3 || !s.n.every(isNum)) return false;
+  if (!Array.isArray(s.p) || !Array.isArray(s.r) || s.p.length % 3 || !s.p.every(isNum)) return false;
+  if (TUBE_KINDS.has(s.kind)) return s.r.length >= 1 && s.p.length === s.r.length * 3 && s.r.every((x) => isNum(x) && x > 0);
+  if (FILL_KINDS.has(s.kind)) return s.p.length >= 9 && s.r.length === 0;
+  return false;
+}
+
+/** Entrada hostil: valida cada trazo; descarta inválidos y los cuenta. Migra v1→v2. */
 export function deserialize(text) {
   const d = JSON.parse(text);
   if (!d || d.format !== FORMAT) throw new Error('Archivo no es de Trazo 3D');
-  if (!isNum(d.version) || d.version > VERSION) throw new Error(`Versión no soportada: ${d.version}`);
-  const strokes = []; let dropped = 0;
+  if (!isNum(d.version) || d.version < 1 || d.version > VERSION) throw new Error(`Versión no soportada: ${d.version}`);
+  const layers = [];
+  for (const l of d.version >= 2 && Array.isArray(d.layers) ? d.layers : []) {
+    if (l && typeof l.id === 'string' && typeof l.name === 'string' && !layers.some((x) => x.id === l.id)) {
+      layers.push({ id: l.id, name: l.name.slice(0, 60), visible: l.visible !== false, locked: l.locked === true });
+    }
+  }
+  if (!layers.length) layers.push(defaultLayer());
+  const strokes = []; let dropped = 0, reassigned = 0;
   for (const s of Array.isArray(d.strokes) ? d.strokes : []) {
-    const ok = s && typeof s.id === 'string' && KINDS.has(s.kind) && /^#[0-9a-f]{6}$/i.test(s.color)
-      && Array.isArray(s.n) && s.n.length === 3 && s.n.every(isNum)
-      && Array.isArray(s.p) && Array.isArray(s.r) && s.r.length >= 1 && s.p.length === s.r.length * 3
-      && s.p.every(isNum) && s.r.every((x) => isNum(x) && x > 0);
-    const n = ok && norm(s.n);
+    const n = validStroke(s) && norm(s.n);
     if (!n) { dropped++; continue; }
+    let layer = s.layer;
+    if (!layers.some((l) => l.id === layer)) { if (d.version >= 2) reassigned++; layer = layers[0].id; }
     const pts = [];
     for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
-    strokes.push({ id: s.id, kind: s.kind, color: s.color, n, pts, r: s.r.slice() });
+    strokes.push({ id: s.id, kind: s.kind, color: s.color, layer, n, pts, r: s.r.slice() });
   }
-  return { strokes, dropped };
+  return { strokes, layers, dropped, reassigned };
 }

@@ -1,55 +1,100 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTube, lineBetween, CommandStack, serialize, deserialize, smooth } from './core.js';
+import {
+  buildTube, CommandStack, serialize, deserialize, smooth, taper, planeBasis, rectPoints, ellipsePoints,
+  transformStroke, mirrorStroke, nearest2D, dot, cross, dist,
+} from './core.js';
 
 const Z = [0, 0, 1];
+const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
+const nearV = (a, b, e = 1e-6) => a.every((x, i) => near(x, b[i], e));
+const L = [{ id: 'l1', name: 'Capa 1', visible: true, locked: false }];
 
 test('buildTube: tamaños y índices en rango', () => {
-  const pts = [[0, 0, 0], [1, 0, 0], [2, 1, 0]];
-  const { positions, indices } = buildTube(pts, [0.1, 0.2, 0.1], Z, 6);
+  const { positions, indices } = buildTube([[0, 0, 0], [1, 0, 0], [2, 1, 0]], [0.1, 0.2, 0.1], Z, 6);
   const V = positions.length / 3;
   assert.equal(V, 3 * 6 + 2);
-  assert.equal(indices.length, (2 * 6 * 6) + 6 * 6);
+  assert.equal(indices.length, 2 * 6 * 6 + 6 * 6);
   assert.ok(indices.every((i) => i < V));
   assert.ok(positions.every(Number.isFinite));
 });
 
 test('buildTube: anillos a distancia = radio', () => {
   const { positions } = buildTube([[0, 0, 0], [1, 0, 0]], [0.5, 0.5], Z, 8);
-  for (let k = 0; k < 8; k++) {
-    const d = Math.hypot(positions[k * 3 + 1], positions[k * 3 + 2]);
-    assert.ok(Math.abs(d - 0.5) <= 1e-6);
-  }
+  for (let k = 0; k < 8; k++) assert.ok(near(Math.hypot(positions[k * 3 + 1], positions[k * 3 + 2]), 0.5));
 });
 
-test('buildTube: un punto y puntos duplicados no producen NaN', () => {
+test('buildTube: un punto / duplicados sin NaN; vacío falla', () => {
   assert.ok(buildTube([[1, 1, 1]], [0.1], Z).positions.every(Number.isFinite));
   assert.ok(buildTube([[0, 0, 0], [0, 0, 0], [1, 0, 0]], [0.1, 0.1, 0.1], Z).positions.every(Number.isFinite));
-});
-
-test('buildTube: entrada vacía o desalineada falla', () => {
   assert.throws(() => buildTube([], [], Z));
   assert.throws(() => buildTube([[0, 0, 0]], [], Z));
 });
 
-test('lineBetween: extremos exactos y ≥2 puntos', () => {
-  const l = lineBetween([0, 0, 0], [1, 0, 0], 0.3);
-  assert.deepEqual(l[0], [0, 0, 0]);
-  assert.deepEqual(l.at(-1), [1, 0, 0]);
-  assert.equal(lineBetween([0, 0, 0], [0, 0, 0], 1).length, 2);
-  assert.throws(() => lineBetween([0, 0, 0], [1, 0, 0], 0));
-});
-
-test('smooth: alpha=1 identidad, primer punto copia', () => {
+test('smooth y taper', () => {
   assert.deepEqual(smooth(null, [1, 2, 3], 0.5), [1, 2, 3]);
   assert.deepEqual(smooth([0, 0, 0], [2, 2, 2], 1), [2, 2, 2]);
+  const t = taper([1, 1, 1, 1, 1, 1, 1, 1, 1], 0.25);
+  assert.ok(t[0] < 0.2 && t.at(-1) < 0.2 && near(t[4], 1));
+  assert.ok(t.every((r) => r > 0));
+  assert.deepEqual(taper([1, 2]), [1, 2]);
+});
+
+test('planeBasis: ortonormal y u×v = n en los 3 planos y uno oblicuo', () => {
+  for (const n of [[0, 0, 1], [1, 0, 0], [0, 1, 0], [0.6, 0, 0.8]]) {
+    const { u, v } = planeBasis(n);
+    assert.ok(near(dot(u, n), 0) && near(dot(v, n), 0) && near(dot(u, v), 0));
+    assert.ok(nearV(cross(u, v), n));
+  }
+});
+
+test('rectPoints/ellipsePoints: cerrados y coplanares', () => {
+  const r = rectPoints([0, 0, 2], [3, 1, 2], Z);
+  assert.equal(r.length, 5);
+  assert.deepEqual(r[0], r[4]);
+  assert.ok(r.every((p) => near(p[2], 2)));
+  assert.ok(nearV(r[2], [3, 1, 2]));
+  const e = ellipsePoints([0, 0, 0], [2, 2, 0], Z, 16);
+  assert.equal(e.length, 17);
+  assert.ok(nearV(e[0], e[16]));
+  assert.ok(e.every((p) => near(dist(p, [1, 1, 0]), 1)));
+});
+
+test('transformStroke: traslación, rotación y escala', () => {
+  const s = { id: 'a', kind: 'pen', color: '#ffffff', layer: 'l1', n: [0, 0, 1], pts: [[1, 0, 0]], r: [0.1] };
+  const T = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
+  assert.deepEqual(transformStroke(s, T).pts, [[6, 0, 0]]);
+  const Rx = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1]; // 90° en X: z → -y
+  assert.ok(nearV(transformStroke(s, Rx).n, [0, -1, 0]));
+  const S2 = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1];
+  const t = transformStroke(s, S2, 'b');
+  assert.equal(t.id, 'b');
+  assert.ok(near(t.r[0], 0.2));
+  assert.equal(s.pts[0][0], 1); // original intacto
+  assert.throws(() => transformStroke(s, new Array(16).fill(0)));
+  const Sx = [3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; // no uniforme: normal ⟂ al plano se conserva
+  assert.ok(nearV(transformStroke({ ...s, n: [1, 1, 0].map((x) => x / Math.SQRT2) }, Sx).n.map(Math.abs), [1 / Math.hypot(1, 3), 3 / Math.hypot(1, 3), 0]));
+});
+
+test('mirrorStroke: refleja puntos y normal; doble espejo = identidad', () => {
+  const s = { id: 'a', kind: 'pen', color: '#ffffff', layer: 'l1', n: [1, 0, 0], pts: [[3, 1, 0]], r: [0.1] };
+  const m = mirrorStroke(s, [1, 0, 0], 1, 'b');
+  assert.ok(nearV(m.pts[0], [-1, 1, 0]));
+  assert.ok(nearV(m.n, [-1, 0, 0]));
+  assert.ok(nearV(mirrorStroke(m, [1, 0, 0], 1, 'c').pts[0], [3, 1, 0]));
+});
+
+test('nearest2D: dentro y fuera del radio', () => {
+  const c = [{ x: 0, y: 0, p: 'a' }, { x: 10, y: 0, p: 'b' }];
+  assert.equal(nearest2D(c, 8, 0, 5), 'b');
+  assert.equal(nearest2D(c, 50, 50, 5), null);
+  assert.equal(nearest2D([], 0, 0, 5), null);
 });
 
 test('CommandStack: undo/redo reversible y redo se limpia', () => {
   const st = new CommandStack(); let v = 0;
   const inc = () => ({ do: () => v++, undo: () => v-- });
   st.run(inc()); st.run(inc());
-  assert.equal(v, 2);
   st.undo(); assert.equal(v, 1);
   st.redo(); assert.equal(v, 2);
   st.undo(); st.run(inc());
@@ -58,13 +103,31 @@ test('CommandStack: undo/redo reversible y redo se limpia', () => {
   assert.equal(v, 0);
 });
 
-test('serialize/deserialize: ida y vuelta + descarte de inválidos', () => {
-  const s = { id: 'a', kind: 'pen', color: '#ffffff', n: [0, 0, 1], pts: [[0, 0, 0], [1, 2, 3]], r: [0.1, 0.2] };
-  const { strokes, dropped } = deserialize(serialize([s]));
-  assert.equal(dropped, 0);
-  assert.deepEqual(strokes[0].pts, s.pts);
-  const bad = JSON.stringify({ format: 'trazo3d', version: 1, strokes: [{ id: 'b', kind: 'pen', color: '#fff', n: [0, 0, 1], p: [0, 0], r: [1] }, null] });
-  assert.equal(deserialize(bad).dropped, 2);
+test('serialize/deserialize v2: ida y vuelta con relleno y capas', () => {
+  const a = { id: 'a', kind: 'pen', color: '#ffffff', layer: 'l1', n: [0, 0, 1], pts: [[0, 0, 0], [1, 2, 3]], r: [0.1, 0.2] };
+  const f = { id: 'f', kind: 'fill', color: '#ffb347', layer: 'l1', n: [0, 0, 1], pts: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], r: [] };
+  const out = deserialize(serialize([a, f], L));
+  assert.equal(out.dropped, 0);
+  assert.equal(out.strokes.length, 2);
+  assert.deepEqual(out.layers, L);
+  assert.deepEqual(out.strokes[1].pts, f.pts);
+});
+
+test('deserialize: descarta inválidos, reasigna capa, migra v1', () => {
+  const bad = JSON.stringify({ format: 'trazo3d', version: 2, layers: L, strokes: [
+    { id: 'b', kind: 'pen', color: '#fff', n: [0, 0, 1], p: [0, 0], r: [1] },
+    { id: 'c', kind: 'fill', color: '#ffffff', n: [0, 0, 1], p: [0, 0, 0, 1, 0, 0], r: [] },
+    null,
+    { id: 'd', kind: 'pen', color: '#ffffff', layer: 'zz', n: [0, 0, 1], p: [0, 0, 0], r: [1] },
+  ] });
+  const r = deserialize(bad);
+  assert.equal(r.dropped, 3);
+  assert.equal(r.reassigned, 1);
+  assert.equal(r.strokes[0].layer, 'l1');
+  const v1 = deserialize(JSON.stringify({ format: 'trazo3d', version: 1, strokes: [{ id: 'x', kind: 'glow', color: '#ffb347', n: [0, 0, 2], p: [0, 0, 0], r: [1] }] }));
+  assert.equal(v1.layers.length, 1);
+  assert.equal(v1.strokes[0].layer, v1.layers[0].id);
+  assert.ok(nearV(v1.strokes[0].n, [0, 0, 1]));
   assert.throws(() => deserialize('{"format":"otro"}'));
   assert.throws(() => deserialize(JSON.stringify({ format: 'trazo3d', version: 99 })));
 });
