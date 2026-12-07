@@ -79,7 +79,6 @@
     <span class="sep"></span>
     <button id="shapeFill" title="Rellenar forma">Rellenar</button>
   </span>
-  <button id="fillGlow" class="sub" data-for="fill shapefill" title="Relleno luminoso">Luminoso</button>
   <span class="sub" data-for="erase">
     <button data-erase="partial" title="Borra solo lo que tocas">Borrador</button>
     <button data-erase="whole" title="Elimina trazos completos">Aspirar</button>
@@ -152,6 +151,27 @@
     <input id="hex" type="text" maxlength="7" spellcheck="false" aria-label="Código hex">
   </div>
   <div id="swatches"></div>
+  <div class="ptitle">Material</div>
+  <div id="mats" class="chips">
+    <button data-mat="flat" title="No responde a la luz">Sin sombra</button>
+    <button data-mat="shaded" title="Responde a la luz de la escena">Sombreado</button>
+    <button data-mat="glow" title="Brilla (sin patrón)">Luz</button>
+    <button data-mat="cutout" title="Toma el color del fondo: recorta lo que hay detrás">Recorte</button>
+  </div>
+  <div id="patBox">
+    <div class="ptitle">Patrón</div>
+    <div id="pats" class="chips">
+      <button data-pat="none">Ninguno</button>
+      <button data-pat="dot">Punto</button>
+      <button data-pat="line">Línea</button>
+      <button data-pat="cross">Cruz</button>
+      <button data-pat="terrazzo">Terrazo</button>
+      <button data-pat="stipple">Punteado</button>
+    </div>
+    <label>Intensidad <input id="patK" type="range" min="0" max="1" step="0.05"><output id="patKOut"></output></label>
+    <label>Ángulo <input id="patA" type="range" min="-90" max="90" step="5"><output id="patAOut"></output></label>
+    <label>Contraste <input id="patC" type="range" min="0" max="1" step="0.05"><output id="patCOut"></output></label>
+  </div>
 </div>
 
 <div id="presetPanel" class="panel" hidden>

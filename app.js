@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -83,6 +83,12 @@ for (const [k, color] of [['x', 0xff5050], ['y', 0x50ff78], ['z', 0x50a0ff]]) {
   mirrorVis[k] = m;
 }
 
+// Luces: solo afectan al material «sombreado»
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+sun.position.set(3, 6, 4);
+scene.add(sun);
+
 const strokeRoot = new THREE.Group();
 scene.add(strokeRoot);
 const guideRoot = new THREE.Group();
@@ -105,13 +111,15 @@ scene.add(tcHelper);
 // ---------- Estado ----------
 const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'glow', 'shape', 'fill']);
 const state = {
-  tool: 'pen', shape: 'line', shapeFill: false, fillGlow: true, snapGrid: false, snapPts: true,
+  tool: 'pen', shape: 'line', shapeFill: false, snapGrid: false, snapPts: true,
   bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
   guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false, inject: false, brush: 'pen', pressure: true, light: true,
   mirror: { on: false, x: true, y: false, z: false },
   size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
   color: { pen: '#1d1d1f', ink: '#1d1d1f', marker: '#1d1d1f', glow: '#ffb347', shape: '#1d1d1f', fill: '#ffb347' },
   opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
+  mat: { pen: 'flat', ink: 'flat', marker: 'flat', glow: 'glow', shape: 'flat', fill: 'flat' },
+  pat: { pen: { ...NO_PATTERN }, ink: { ...NO_PATTERN }, marker: { ...NO_PATTERN }, glow: { ...NO_PATTERN }, shape: { ...NO_PATTERN }, fill: { ...NO_PATTERN } },
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion() },
   activeLayer: 'l1',
 };
@@ -138,6 +146,7 @@ function applyTheme(light) {
   $('#dark').checked = !light;
   document.querySelector('meta[name=theme-color]').content = T.meta;
   scene.background.setHex(T.bg);
+  for (const m of matCache.values()) if (m.userData.cutout) m.color.copy(scene.background);
   floorGrid.material.color.setHex(T.floor); workGrid.material.color.setHex(T.work);
   floorGrid.material.needsUpdate = workGrid.material.needsUpdate = true;
   for (const k in state.color) if (state.color[k] === other.ink) state.color[k] = T.ink; // tinta por defecto visible sobre el fondo
@@ -408,19 +417,71 @@ function groupFor(id) {
 }
 const matCache = new Map();
 const selMat = new THREE.MeshBasicMaterial({ color: 0x4da3ff, side: THREE.DoubleSide });
-function material(kind, color, o = 1) {
-  const key = `${kind}${color}${o}`;
+/** Material por trazo: sin sombra (básico), sombreado (Lambert), luz (HDR → bloom), recorte (color del fondo). */
+function material(d) {
+  const { kind, color, mt, pt } = d, o = d.o ?? 1;
+  const key = [kind, color, o, mt || '', pt ? `${pt.t},${pt.k},${pt.a},${pt.c}` : ''].join('|');
   if (!matCache.has(key)) {
     const c = new THREE.Color(color);
-    if (kind === 'glow' || kind === 'fillglow') c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
-    const m = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
-    const op = kind === 'fill' ? o * 0.85 : o;
+    if (GLOW_KINDS.has(kind)) c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
+    let m;
+    if (mt === 'cutout') { m = new THREE.MeshBasicMaterial({ color: scene.background.clone(), side: THREE.DoubleSide }); m.userData.cutout = true; }
+    else if (mt === 'shaded') m = new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide });
+    else m = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
+    const op = kind === 'fill' && !mt ? o * 0.85 : o;
     if (op < 1) Object.assign(m, { transparent: true, opacity: op, depthWrite: false });
+    if (pt) addPattern(m, pt);
     matCache.set(key, m);
   }
   return matCache.get(key);
 }
-const matFor = (d) => material(d.kind, d.color, d.o ?? 1);
+const matFor = (d) => material(d);
+// Patrones procedurales (trama en pantalla, como un tramado de cómic): punto, línea, cruz, terrazo, punteado
+const PAT_ID = { dot: 1, line: 2, cross: 3, terrazzo: 4, stipple: 5 };
+const PAT_GLSL = `
+uniform float patK, patA, patC, patCell;
+float patH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec2 patH2(vec2 p) { return vec2(patH(p), patH(p + 17.3)); }
+float patMask(vec2 frag) {
+  float cs = cos(patA), sn = sin(patA);
+  vec2 q = mat2(cs, -sn, sn, cs) * frag / patCell;
+#if PAT == 1
+  return 1.0 - smoothstep(0.24, 0.3, length(fract(q) - 0.5));
+#elif PAT == 2
+  return 1.0 - smoothstep(0.15, 0.22, abs(fract(q.y) - 0.5));
+#elif PAT == 3
+  return 1.0 - smoothstep(0.09, 0.15, min(abs(fract(q.y) - 0.5), abs(fract(q.x) - 0.5)));
+#else
+  float sc = PAT == 4 ? 0.45 : 0.8, m = 0.0;
+  vec2 g = q * sc, i = floor(g);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 o = vec2(x, y), r = patH2(i + o), d = o + r - fract(g);
+  #if PAT == 4
+    float rad = 0.12 + 0.24 * patH(i + o + 3.1);
+    d *= vec2(1.0 + 0.9 * r.x, 1.0 + 0.9 * r.y);
+  #else
+    float rad = 0.05 + 0.12 * patH(i + o + 7.7);
+  #endif
+    m = max(m, 1.0 - smoothstep(rad - 0.03, rad, length(d)));
+  }
+  return m;
+#endif
+}
+vec3 applyPattern(vec3 col, vec2 frag) {
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  vec3 ink = lum < 0.35 ? mix(col, vec3(1.0), patC) : col * (1.0 - patC);
+  return mix(col, ink, patMask(frag) * patK);
+}
+`;
+function addPattern(m, pt) {
+  m.defines = { ...(m.defines || {}), PAT: PAT_ID[pt.t] };
+  const u = { patK: { value: pt.k }, patA: { value: (pt.a * Math.PI) / 180 }, patC: { value: pt.c }, patCell: { value: 7 * renderer.getPixelRatio() } };
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.fragmentShader = PAT_GLSL + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.rgb = applyPattern(gl_FragColor.rgb, gl_FragCoord.xy);');
+  };
+  m.customProgramCacheKey = () => `pat${PAT_ID[pt.t]}${m.type}`;
+}
 function fillIndices(d) {
   if (d.t) return { pts: d.pts, idx: d.t };
   const { u, v } = planeBasis(d.n);
@@ -456,6 +517,7 @@ function geometry(d) {
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     g.setIndex(new THREE.BufferAttribute(indices, 1));
   }
+  if (d.mt === 'shaded') g.computeVertexNormals();
   g.computeBoundingSphere();
   return g;
 }
@@ -721,10 +783,11 @@ function wantsInput(e) {
   if (e.pointerType === 'mouse') return e.button === 0;
   return state.fingerDraw;
 }
+/** Tipo y estilo del trazo según la herramienta y el material/patrón de su color activo. */
 function strokeKind(tool) {
-  if (tool === 'glow') return 'glow';
-  if (tool === 'fill' || (tool === 'shape' && state.shapeFill && state.shape !== 'line')) return state.fillGlow ? 'fillglow' : 'fill';
-  return 'pen';
+  const fill = tool === 'fill' || (tool === 'shape' && state.shapeFill && state.shape !== 'line');
+  const k = colorKey() || 'pen';
+  return strokeStyle(fill ? 'fill' : 'pen', state.mat[k], state.pat[k]);
 }
 const colorKey = () => (state.tool === 'shape' && state.shapeFill && state.shape !== 'line' ? 'fill' : state.tool in state.color ? state.tool : null);
 const passThrough = () => state.tool === 'select' || (state.tool === 'guide' && state.guideMode === 'move');
@@ -753,7 +816,7 @@ stage.addEventListener('pointerdown', (e) => {
   live = {
     pointerId: e.pointerId, tool, wpp, step: wpp * 1.5, last: a, start: a, end: a, r0, rsum: r0, dirty: true, mesh: null,
     scr: [[e.clientX, e.clientY]], scr0: [e.clientX, e.clientY], mode: null, holdAt: [e.clientX, e.clientY],
-    data: { id: uid(), kind: tool === 'glow' ? 'glow' : 'pen', color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
+    data: { id: uid(), ...strokeStyle('pen', tool === 'fill' ? 'flat' : state.mat[ck], state.pat[ck]), color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
   armHold();
   showSnap(sp);
@@ -883,7 +946,10 @@ function commitLive(l) {
     const hits = scr ? projectScreen(scr, rAvg) : [];
     if (hits.length >= 2) { d.pts = hits.map((h) => h.p.toArray()); d.r = d.pts.map(() => rAvg); }
   }
-  d.kind = strokeKind(l.tool);
+  const st = strokeKind(l.tool);
+  d.kind = st.kind;
+  if (st.mt) d.mt = st.mt;
+  if (st.pt) d.pt = st.pt;
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
     const curved = activeGuideObj() && curvedFill(l.tool === 'shape' ? l.shapeScr : l.scr, l.wpp);
@@ -964,6 +1030,8 @@ function eyedropAt(e) {
     const rAvg = d.r.reduce((a, x) => a + x, 0) / d.r.length;
     state.size[brush] = clamp(Math.round(((2 * rAvg) / worldPerPixel(hit.point)) * 2) / 2, 1, 60);
     state.color[brush] = d.color; state.opacity[brush] = d.o ?? 1;
+    state.mat[brush] = GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat';
+    state.pat[brush] = d.pt ? { ...d.pt } : { ...NO_PATTERN, ...state.pat[brush], t: 'none' };
     setBrush(brush);
     toast('Pincel copiado del trazo');
     return;
@@ -1101,7 +1169,7 @@ function selectTool(t) {
   const tags = new Set([t]);
   if (t === 'shape' && state.shapeFill) tags.add('shapefill');
   $$('#subbar .sub').forEach((el) => { el.hidden = !el.dataset.for.split(' ').some((x) => tags.has(x)); });
-  $('#subbar').hidden = !['shape', 'fill', 'erase', 'guide'].includes(t);
+  $('#subbar').hidden = !['shape', 'erase', 'guide'].includes(t);
   hoverDot.visible = snapDot.visible = false;
   refreshSelection();
 }
@@ -1136,6 +1204,43 @@ function updateSwatch() {
   const hsv = hexToHsv(c);
   if (hsv && hsvToHex(wheelHsv.h, wheelHsv.s, wheelHsv.v) !== c) wheelHsv = { ...hsv, h: hsv.s > 0 ? hsv.h : wheelHsv.h };
   if (!$('#colorPanel').hidden) drawWheel();
+  syncStyleUI();
+  saveViewSoon();
+}
+/** Material y patrón actuales: del color activo de la herramienta o del primer trazo seleccionado. */
+function currentStyle() {
+  const k = colorKey();
+  if (k) return { mat: state.mat[k], pat: state.pat[k] };
+  const d = selected.size ? selData()[0] : null;
+  return d ? { mat: GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat', pat: d.pt || { ...NO_PATTERN } } : { mat: 'flat', pat: { ...NO_PATTERN } };
+}
+function syncStyleUI() {
+  const { mat, pat } = currentStyle();
+  $$('#mats [data-mat]').forEach((b) => b.classList.toggle('on', b.dataset.mat === mat));
+  $$('#pats [data-pat]').forEach((b) => b.classList.toggle('on', b.dataset.pat === pat.t));
+  $('#patBox').classList.toggle('off', mat === 'glow' || mat === 'cutout');
+  for (const [id, v, f] of [['patK', pat.k, (x) => `${Math.round(x * 100)}%`], ['patA', pat.a, (x) => `${x}°`], ['patC', pat.c, (x) => `${Math.round(x * 100)}%`]]) {
+    $('#' + id).value = v; $('#' + id + 'Out').value = f(v);
+  }
+}
+/** Estilo nuevo de un trazo existente (sin campos vacíos). */
+function restyle(d, patch) {
+  const cur = { mat: GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat', pat: d.pt || { ...NO_PATTERN, t: 'none' } };
+  const st = strokeStyle(d.kind, patch.mat || cur.mat, { ...cur.pat, ...patch.pat });
+  const { mt: _m, pt: _p, ...rest } = d;
+  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}) };
+}
+/** Cambia material/patrón de la herramienta, o de la selección (un comando). */
+function applyStyle(patch) {
+  const k = colorKey();
+  if (k) {
+    if (patch.mat) state.mat[k] = patch.mat;
+    if (patch.pat) state.pat[k] = { ...state.pat[k], ...patch.pat };
+  } else if (state.tool === 'select' && selected.size) {
+    const before = selData();
+    run(replaceCmd(before, before.map((d) => restyle(d, patch))));
+  }
+  syncStyleUI();
   saveViewSoon();
 }
 function applyBrush(patch) { // color/opacidad a la herramienta actual, o a la selección
@@ -1161,6 +1266,13 @@ $('#injector').onclick = () => setPick(state.inject ? null : 'inject');
 $('#pressure').onclick = () => { state.pressure = !state.pressure; syncPressure(); toast(state.pressure ? 'Presión activada' : 'Presión desactivada'); saveViewSoon(); };
 const syncPressure = () => $('#pressure').classList.toggle('on', state.pressure);
 $('#hex').onchange = (e) => { const h = hexToHsv(e.target.value); if (!h) { toast('Código hex inválido (#rrggbb)'); updateSwatch(); return; } applyBrush({ color: hsvToHex(h.h, h.s, h.v) }); };
+
+$('#mats').onclick = (e) => { const b = e.target.closest('[data-mat]'); if (b) applyStyle({ mat: b.dataset.mat }); };
+$('#pats').onclick = (e) => { const b = e.target.closest('[data-pat]'); if (!b) return; const { mat } = currentStyle(); applyStyle({ pat: { t: b.dataset.pat }, ...(mat === 'glow' || mat === 'cutout' ? { mat: 'flat' } : {}) }); };
+for (const [id, key] of [['patK', 'k'], ['patA', 'a'], ['patC', 'c']]) {
+  $('#' + id).oninput = (e) => { if (colorKey()) applyStyle({ pat: { [key]: +e.target.value } }); else syncStyleUI(); };
+  $('#' + id).onchange = (e) => { if (!colorKey()) applyStyle({ pat: { [key]: +e.target.value } }); };
+}
 
 // Lista de pinceles
 $('#brushes').innerHTML = BRUSHES.map((b) => `<button data-brush="${b}">${icon(BRUSH_INFO[b][0])}${BRUSH_INFO[b][1]}</button>`).join('');
@@ -1264,13 +1376,13 @@ $('#presetList').onclick = (e) => {
   if (!use) return;
   const p = list[+use.dataset.i];
   Object.assign(state, { pressure: p.pressure });
-  state.size[p.brush] = p.size; state.color[p.brush] = p.color; state.opacity[p.brush] = p.o;
+  state.size[p.brush] = p.size; state.color[p.brush] = p.color; state.opacity[p.brush] = p.o; state.mat[p.brush] = p.mat; state.pat[p.brush] = { ...p.pat };
   syncPressure(); setBrush(p.brush); closePanels(); toast(`Pincel: ${p.name}`);
 };
 $('#savePreset').onclick = () => {
   const b = state.brush, list = loadPresets();
   const name = `${BRUSH_INFO[b][1]} ${state.size[b]}px`;
-  list.unshift({ name, brush: b, size: state.size[b], color: state.color[b], o: state.opacity[b], pressure: state.pressure });
+  list.unshift({ name, brush: b, size: state.size[b], color: state.color[b], o: state.opacity[b], pressure: state.pressure, mat: state.mat[b], pat: { ...state.pat[b] } });
   storePresets(sanitizePresets(list)); renderPresets(); toast('Pincel guardado');
 };
 
@@ -1303,7 +1415,6 @@ $('#sizeNum').onchange = (e) => { if (state.tool in state.size) { state.size[sta
 $$('#subbar [data-shape]').forEach((b) => (b.onclick = () => setShape(b.dataset.shape)));
 function setShape(s) { state.shape = s; $$('#subbar [data-shape]').forEach((b) => b.classList.toggle('on', b.dataset.shape === s)); updateSwatch(); }
 $('#shapeFill').onclick = (e) => { state.shapeFill = !state.shapeFill; e.currentTarget.classList.toggle('on', state.shapeFill); selectTool(state.tool); };
-$('#fillGlow').onclick = (e) => { state.fillGlow = !state.fillGlow; e.currentTarget.classList.toggle('on', state.fillGlow); };
 $$('#subbar [data-erase]').forEach((b) => (b.onclick = () => setEraseMode(b.dataset.erase)));
 function setEraseMode(m) { state.eraseMode = m; $$('#subbar [data-erase]').forEach((b) => b.classList.toggle('on', b.dataset.erase === m)); }
 $$('#subbar [data-gmode]').forEach((b) => (b.onclick = () => setGuideMode(b.dataset.gmode, true)));
@@ -1545,7 +1656,7 @@ const saveViewSoon = debounce(() => {
     cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
     plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
     mirror: { ...state.mirror },
-    brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, pressure: state.pressure, stab: state.stab, light: state.light },
+    brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, mat: { ...state.mat }, pat: JSON.parse(JSON.stringify(state.pat)), pressure: state.pressure, stab: state.stab, light: state.light },
   }).catch(() => {});
 }, 800);
 
@@ -1555,6 +1666,8 @@ function restoreBrush(b) {
   for (const k in state.size) if (Number.isFinite(b.size?.[k])) state.size[k] = clamp(b.size[k], 1, 60);
   for (const k in state.color) if (/^#[0-9a-f]{6}$/i.test(b.color?.[k])) state.color[k] = b.color[k];
   for (const k in state.opacity) if (Number.isFinite(b.opacity?.[k])) state.opacity[k] = clamp(b.opacity[k], 0.05, 1);
+  for (const k in state.mat) if (MATS.includes(b.mat?.[k])) state.mat[k] = b.mat[k];
+  for (const k in state.pat) { const q = sanitizePresets([{ name: '', brush: 'pen', size: 1, color: '#000000', o: 1, pat: b.pat?.[k] }])[0].pat; if (b.pat?.[k]) state.pat[k] = q; }
   if (typeof b.pressure === 'boolean') state.pressure = b.pressure;
   if (Number.isFinite(b.stab)) { state.stab = clamp(b.stab, 0, 0.95); $('#stab').value = state.stab; $('#stabOut').value = `${Math.round(state.stab * 100)}%`; }
   if (BRUSHES.includes(b.brush)) state.brush = b.brush;
@@ -1604,7 +1717,6 @@ setTcMode('translate');
 setSelMode('add');
 setEraseMode('partial');
 setGuideMode('draw', false);
-$('#fillGlow').classList.toggle('on', state.fillGlow);
 updatePlane();
 applyTheme(true);
 setBrush('pen');

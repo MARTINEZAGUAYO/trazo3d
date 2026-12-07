@@ -293,8 +293,39 @@ test('hsvToHex/hexToHsv: ida y vuelta; entrada inválida → null', () => {
 test('sanitizePresets: conserva válidos, descarta inválidos, recorta', () => {
   const ok = { name: 'A', brush: 'pen', size: 3, color: '#112233', o: 0.5, pressure: true };
   const out = sanitizePresets([ok, { ...ok, brush: 'x' }, { ...ok, size: -1 }, { ...ok, color: 'red' }, { ...ok, o: 2 }, null, 'x']);
-  assert.deepEqual(out, [ok]);
+  assert.deepEqual(out, [{ ...ok, mat: 'flat', pat: { t: 'none', k: 0.6, a: 45, c: 0.5 } }]);
+  assert.deepEqual(sanitizePresets([{ ...ok, mat: 'shaded', pat: { t: 'line', k: 1, a: 10, c: 0.2 } }])[0].pat, { t: 'line', k: 1, a: 10, c: 0.2 });
+  assert.equal(sanitizePresets([{ ...ok, mat: 'oro', pat: { t: 'zz' } }])[0].pat.t, 'none');
   assert.equal(sanitizePresets(Array.from({ length: 40 }, () => ok)).length, 24);
   assert.deepEqual(sanitizePresets('nope'), []);
   assert.equal(sanitizePresets([{ ...ok, name: 'x'.repeat(80) }])[0].name.length, 30);
+});
+
+import { PATTERNS, validStyle } from './core.js';
+test('materiales y patrones: ida y vuelta; inválidos descartados', () => {
+  const base = { id: 'a', kind: 'pen', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0]], r: [0.1, 0.1] };
+  const s1 = { ...base, mt: 'shaded', pt: { t: 'dot', k: 0.6, a: 45, c: 0.5 } };
+  const s2 = { ...base, id: 'b', mt: 'cutout' };
+  const back = deserialize(serialize([s1, s2, base], L)).strokes;
+  assert.deepEqual(back[0].mt, 'shaded'); assert.deepEqual(back[0].pt, s1.pt);
+  assert.equal(back[1].mt, 'cutout'); assert.equal(back[1].pt, undefined);
+  assert.equal(back[2].mt, undefined); assert.equal(back[2].pt, undefined);
+  for (const bad of [{ mt: 'metal' }, { pt: { t: 'zebra', k: 1, a: 0, c: 1 } }, { pt: { t: 'dot', k: 2, a: 0, c: 1 } }, { pt: { t: 'dot', k: 1, a: 0 } },
+    { mt: 'cutout', pt: { t: 'dot', k: 1, a: 0, c: 1 } }, { kind: 'glow', pt: { t: 'line', k: 1, a: 0, c: 1 } }]) {
+    const j = JSON.parse(serialize([base], L)); Object.assign(j.strokes[0], bad);
+    assert.equal(deserialize(JSON.stringify(j)).dropped, 1, JSON.stringify(bad));
+  }
+  assert.deepEqual(PATTERNS, ['dot', 'line', 'cross', 'terrazzo', 'stipple']);
+  assert.ok(validStyle('pen', 'shaded', { t: 'cross', k: 0, a: -180, c: 1 }));
+  assert.ok(!validStyle('fillglow', undefined, { t: 'cross', k: 0.5, a: 0, c: 1 }));
+});
+import { strokeStyle } from './core.js';
+test('strokeStyle: material → tipo y campos; patrón solo donde aplica', () => {
+  const P = { t: 'dot', k: 0.5, a: 30, c: 0.4 }, N = { t: 'none', k: 0.5, a: 0, c: 0.5 };
+  assert.deepEqual(strokeStyle('pen', 'glow', P), { kind: 'glow', mt: undefined, pt: undefined });
+  assert.deepEqual(strokeStyle('fill', 'glow', P), { kind: 'fillglow', mt: undefined, pt: undefined });
+  assert.deepEqual(strokeStyle('glow', 'shaded', P), { kind: 'pen', mt: 'shaded', pt: P });
+  assert.deepEqual(strokeStyle('fillglow', 'flat', N), { kind: 'fill', mt: undefined, pt: undefined });
+  assert.deepEqual(strokeStyle('pen', 'cutout', P), { kind: 'pen', mt: 'cutout', pt: undefined });
+  for (const m of ['flat', 'shaded', 'glow', 'cutout']) for (const k of ['pen', 'fill']) { const s = strokeStyle(k, m, P); assert.ok(validStyle(s.kind, s.mt, s.pt)); }
 });

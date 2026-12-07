@@ -369,12 +369,24 @@ export const FORMAT = 'trazo3d';
 export const VERSION = 3;
 export const TUBE_KINDS = new Set(['pen', 'glow']);
 export const FILL_KINDS = new Set(['fill', 'fillglow']);
+export const GLOW_KINDS = new Set(['glow', 'fillglow']);
+export const MATERIALS = ['shaded', 'cutout']; // ausente = sin sombra; luz = tipo glow/fillglow
+export const PATTERNS = ['dot', 'line', 'cross', 'terrazzo', 'stipple'];
+/** Material/patrón opcionales de un trazo. Patrón solo en sin sombra o sombreado (no en luz ni recorte). */
+export function validStyle(kind, mt, pt) {
+  if (mt !== undefined && !MATERIALS.includes(mt)) return false;
+  if (mt !== undefined && GLOW_KINDS.has(kind)) return false;
+  if (pt === undefined) return true;
+  if (GLOW_KINDS.has(kind) || mt === 'cutout') return false;
+  return !!pt && PATTERNS.includes(pt.t) && isNum(pt.k) && pt.k >= 0 && pt.k <= 1 && isNum(pt.a) && pt.a >= -180 && pt.a <= 180 && isNum(pt.c) && pt.c >= 0 && pt.c <= 1;
+}
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 export const defaultLayer = () => ({ id: 'l1', name: 'Capa 1', visible: true, locked: false });
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /**
- * Stroke: {id, kind, color:'#rrggbb', o (opacidad 0..1), layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos), t?:[i...] (triángulos de relleno curvo)}.
+ * Stroke: {id, kind, color:'#rrggbb', o (opacidad 0..1), layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos), t?:[i...] (triángulos de relleno curvo),
+ *   mt?: 'shaded'|'cutout', pt?: {t: patrón, k: intensidad 0..1, a: ángulo °, c: contraste 0..1}}.
  * Guide: {id, name, patches, m:[16], opacity, visible, prim?, segs?}.
  */
 export function serialize(strokes, layers, guides = []) {
@@ -384,7 +396,7 @@ export function serialize(strokes, layers, guides = []) {
     layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
     guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.map(q) })) })),
-    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}) })),
+    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}) })),
   });
 }
 
@@ -393,6 +405,7 @@ function validStroke(s) {
   if (s.o !== undefined && !(isNum(s.o) && s.o > 0 && s.o <= 1)) return false;
   if (!Array.isArray(s.n) || s.n.length !== 3 || !s.n.every(isNum)) return false;
   if (!Array.isArray(s.p) || !Array.isArray(s.r) || s.p.length % 3 || !s.p.every(isNum)) return false;
+  if (!validStyle(s.kind, s.mt, s.pt)) return false;
   if (TUBE_KINDS.has(s.kind)) return s.r.length >= 1 && s.p.length === s.r.length * 3 && s.r.every((x) => isNum(x) && x > 0);
   if (FILL_KINDS.has(s.kind)) {
     if (s.t !== undefined && !(Array.isArray(s.t) && s.t.length >= 3 && s.t.length % 3 === 0 && s.t.every((i) => Number.isInteger(i) && i >= 0 && i < s.p.length / 3))) return false;
@@ -427,7 +440,7 @@ export function deserialize(text) {
     if (!layers.some((l) => l.id === layer)) { if (d.version >= 2) reassigned++; layer = layers[0].id; }
     const pts = [];
     for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
-    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice(), ...(s.t ? { t: s.t.slice() } : {}) });
+    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice(), ...(s.t ? { t: s.t.slice() } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}) });
   }
   const guides = [];
   for (const g of d.version >= 3 && Array.isArray(d.guides) ? d.guides : []) {
@@ -464,5 +477,18 @@ export function sanitizePresets(list) {
   if (!Array.isArray(list)) return [];
   return list.filter((p) => p && typeof p === 'object' && typeof p.name === 'string' && BRUSHES.includes(p.brush)
     && isNum(p.size) && p.size >= 1 && p.size <= 60 && /^#[0-9a-f]{6}$/i.test(p.color) && isNum(p.o) && p.o > 0 && p.o <= 1)
-    .slice(0, 24).map((p) => ({ name: p.name.slice(0, 30), brush: p.brush, size: p.size, color: p.color.toLowerCase(), o: p.o, pressure: p.pressure !== false }));
+    .slice(0, 24).map((p) => ({ name: p.name.slice(0, 30), brush: p.brush, size: p.size, color: p.color.toLowerCase(), o: p.o, pressure: p.pressure !== false,
+      mat: MATS.includes(p.mat) ? p.mat : p.brush === 'glow' ? 'glow' : 'flat',
+      pat: p.pat && (p.pat.t === 'none' || validStyle('pen', undefined, p.pat)) ? { t: p.pat.t, k: +p.pat.k || 0, a: +p.pat.a || 0, c: +p.pat.c || 0 } : { ...NO_PATTERN } }));
+}
+export const MATS = ['flat', 'shaded', 'glow', 'cutout'];
+export const NO_PATTERN = { t: 'none', k: 0.6, a: 45, c: 0.5 };
+/** Aplica material ('flat'|'shaded'|'glow'|'cutout') y patrón ({t:'none'|…}) a un tipo de trazo → {kind, mt, pt}. */
+export function strokeStyle(kind, mat, pat) {
+  const fill = FILL_KINDS.has(kind);
+  return {
+    kind: mat === 'glow' ? (fill ? 'fillglow' : 'glow') : fill ? 'fill' : 'pen',
+    mt: mat === 'shaded' || mat === 'cutout' ? mat : undefined,
+    pt: (mat === 'flat' || mat === 'shaded') && pat && PATTERNS.includes(pat.t) ? { t: pat.t, k: pat.k, a: pat.a, c: pat.c } : undefined,
+  };
 }
