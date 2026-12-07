@@ -27,7 +27,7 @@ export function planeBasis(n) {
 /**
  * Tubo de radio variable a lo largo de pts.
  * pre: pts.length === radii.length >= 1, radii > 0, n unitario (normal del plano de dibujo).
- * post: {positions: Float32Array(3*V), indices: Uint32Array}; tapas en ambos extremos.
+ * post: {positions: Float32Array(3*V), indices: Uint32Array}; puntas semiesféricas en ambos extremos.
  */
 export function buildTube(pts, radii, n, segs = 6) {
   if (pts.length === 0 || pts.length !== radii.length) throw new Error('buildTube: entrada inválida');
@@ -37,7 +37,8 @@ export function buildTube(pts, radii, n, segs = 6) {
     radii = [radii[0], radii[0]];
   }
   const N = pts.length;
-  const pos = new Float32Array((N * segs + 2) * 3);
+  const pos = new Float32Array(((N + 4) * segs + 2) * 3); // + 2 anillos de tapa por extremo + 2 puntas
+  const frames = [];
   const idx = [];
   let prevT = null, prevU = null;
   for (let i = 0; i < N; i++) {
@@ -49,6 +50,7 @@ export function buildTube(pts, radii, n, segs = 6) {
     const u = proj(prevU) || proj(n) || anyPerp(T);
     prevU = u;
     const v = cross(T, u);
+    frames.push({ T, u, v });
     const r = radii[i];
     for (let k = 0; k < segs; k++) {
       const th = (k / segs) * Math.PI * 2, c = Math.cos(th) * r, s = Math.sin(th) * r;
@@ -64,13 +66,36 @@ export function buildTube(pts, radii, n, segs = 6) {
       idx.push(a, c, b, b, c, d);
     }
   }
-  const c0 = N * segs, c1 = c0 + 1;
-  pos.set(pts[0], c0 * 3);
-  pos.set(pts[N - 1], c1 * 3);
-  for (let k = 0; k < segs; k++) {
-    const k1 = (k + 1) % segs;
-    idx.push(c0, k1, k);
-    idx.push(c1, (N - 1) * segs + k, (N - 1) * segs + k1);
+  // Puntas redondas: CAP anillos sobre una semiesfera + vértice polar en cada extremo
+  const CAP = 2;
+  const ring = (base, c, u, v, r) => {
+    for (let k = 0; k < segs; k++) {
+      const th = (k / segs) * Math.PI * 2, o = (base + k) * 3;
+      for (let j = 0; j < 3; j++) pos[o + j] = c[j] + u[j] * Math.cos(th) * r + v[j] * Math.sin(th) * r;
+    }
+  };
+  const bridge = (a0, b0, flip) => {
+    for (let k = 0; k < segs; k++) {
+      const a = a0 + k, b = a0 + ((k + 1) % segs), c = b0 + k, d = b0 + ((k + 1) % segs);
+      if (flip) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
+    }
+  };
+  const tip0 = (N + 2 * CAP) * segs;
+  for (const [end, sign, capBase, tip] of [[0, -1, N * segs, tip0], [N - 1, 1, (N + CAP) * segs, tip0 + 1]]) {
+    const r = radii[end], T = frames[end].T, u = frames[end].u, v = frames[end].v;
+    let prev = end * segs;
+    for (let j = 1; j <= CAP; j++) {
+      const phi = (j / (CAP + 1)) * (Math.PI / 2);
+      const base = capBase + (j - 1) * segs;
+      ring(base, add(pts[end], scale(T, sign * r * Math.sin(phi))), u, v, r * Math.cos(phi));
+      bridge(prev, base, sign < 0);
+      prev = base;
+    }
+    pos.set(add(pts[end], scale(T, sign * r)), tip * 3);
+    for (let k = 0; k < segs; k++) {
+      const a = prev + k, b = prev + ((k + 1) % segs);
+      if (sign < 0) idx.push(tip, a, b); else idx.push(tip, b, a);
+    }
   }
   return { positions: pos, indices: new Uint32Array(idx) };
 }
@@ -201,7 +226,7 @@ export function recognize(pts) {
   if (chord > 0.6 * L) {
     let dev = 0;
     for (const p of pts) dev = Math.max(dev, Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / chord);
-    if (dev <= Math.max(3, 0.04 * chord)) return { type: 'line', a, b };
+    if (dev <= Math.max(2.5, 0.025 * chord)) return { type: 'line', a, b };
   }
   if (chord < 0.2 * L && pts.length >= 8) {
     const c = [0, 0];
@@ -209,11 +234,34 @@ export function recognize(pts) {
     const rs = pts.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]));
     const r = rs.reduce((s, x) => s + x, 0) / rs.length;
     const sd = Math.sqrt(rs.reduce((s, x) => s + (x - r) ** 2, 0) / rs.length);
-    if (r > 4 && sd / r < 0.15 && L > 0.8 * 2 * Math.PI * r) return { type: 'circle', c, r };
+    if (r > 4 && sd / r < 0.08 && L > 0.8 * 2 * Math.PI * r) return { type: 'circle', c, r };
   }
   return { type: 'curve' };
 }
 export const circle2D = (c, r, n = 48) => Array.from({ length: n + 1 }, (_, i) => [c[0] + Math.cos((i / n) * 2 * Math.PI) * r, c[1] + Math.sin((i / n) * 2 * Math.PI) * r]);
+
+/**
+ * Subdivide triángulos 2D (1→4 por nivel, punto medio compartido → sin grietas) hasta arista ≤ maxEdge
+ * o hasta que otro nivel supere maxTris. pre: idx.length % 3 === 0. post: {pts, idx} con pts originales al inicio.
+ */
+export function refineTris(pts, idx, maxEdge, maxTris) {
+  let P = pts.map((p) => p.slice()), I = idx.slice();
+  const longest = () => { let m = 0; for (let i = 0; i < I.length; i += 3) for (let k = 0; k < 3; k++) { const a = P[I[i + k]], b = P[I[i + (k + 1) % 3]]; m = Math.max(m, Math.hypot(a[0] - b[0], a[1] - b[1])); } return m; };
+  while (I.length && longest() > maxEdge && (I.length / 3) * 4 <= maxTris) {
+    const mid = new Map(), out = [];
+    const m = (a, b) => {
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      if (!mid.has(key)) { mid.set(key, P.length); P.push([(P[a][0] + P[b][0]) / 2, (P[a][1] + P[b][1]) / 2]); }
+      return mid.get(key);
+    };
+    for (let i = 0; i < I.length; i += 3) {
+      const [a, b, c] = [I[i], I[i + 1], I[i + 2]], ab = m(a, b), bc = m(b, c), ca = m(c, a);
+      out.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+    }
+    I = out;
+  }
+  return { pts: P, idx: I };
+}
 
 // ---- Borrado parcial y espejos ----
 /** Parte un trazo quitando los puntos marcados. Devuelve piezas (≥2 puntos) con ids de newId(). */
@@ -326,7 +374,7 @@ export const defaultLayer = () => ({ id: 'l1', name: 'Capa 1', visible: true, lo
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /**
- * Stroke: {id, kind, color:'#rrggbb', o (opacidad 0..1), layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos)}.
+ * Stroke: {id, kind, color:'#rrggbb', o (opacidad 0..1), layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos), t?:[i...] (triángulos de relleno curvo)}.
  * Guide: {id, name, patches, m:[16], opacity, visible, prim?, segs?}.
  */
 export function serialize(strokes, layers, guides = []) {
@@ -336,7 +384,7 @@ export function serialize(strokes, layers, guides = []) {
     layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
     guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.map(q) })) })),
-    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q) })),
+    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}) })),
   });
 }
 
@@ -346,7 +394,10 @@ function validStroke(s) {
   if (!Array.isArray(s.n) || s.n.length !== 3 || !s.n.every(isNum)) return false;
   if (!Array.isArray(s.p) || !Array.isArray(s.r) || s.p.length % 3 || !s.p.every(isNum)) return false;
   if (TUBE_KINDS.has(s.kind)) return s.r.length >= 1 && s.p.length === s.r.length * 3 && s.r.every((x) => isNum(x) && x > 0);
-  if (FILL_KINDS.has(s.kind)) return s.p.length >= 9 && s.r.length === 0;
+  if (FILL_KINDS.has(s.kind)) {
+    if (s.t !== undefined && !(Array.isArray(s.t) && s.t.length >= 3 && s.t.length % 3 === 0 && s.t.every((i) => Number.isInteger(i) && i >= 0 && i < s.p.length / 3))) return false;
+    return s.p.length >= 9 && s.r.length === 0;
+  }
   return false;
 }
 function validGuide(g) {
@@ -376,7 +427,7 @@ export function deserialize(text) {
     if (!layers.some((l) => l.id === layer)) { if (d.version >= 2) reassigned++; layer = layers[0].id; }
     const pts = [];
     for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
-    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice() });
+    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice(), ...(s.t ? { t: s.t.slice() } : {}) });
   }
   const guides = [];
   for (const g of d.version >= 3 && Array.isArray(d.guides) ? d.guides : []) {

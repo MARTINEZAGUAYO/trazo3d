@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -104,7 +104,7 @@ const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'glow', 'shape', 'fill']);
 const state = {
   tool: 'pen', shape: 'line', shapeFill: false, fillGlow: true, snapGrid: false, snapPts: true,
   bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
-  guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.55, eyedrop: false,
+  guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false,
   mirror: { on: false, x: true, y: false, z: false },
   size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
   color: { pen: '#ffffff', ink: '#ffffff', marker: '#ffffff', glow: '#ffb347', shape: '#ffffff', fill: '#ffb347' },
@@ -400,11 +400,28 @@ function material(kind, color, o = 1) {
 }
 const matFor = (d) => material(d.kind, d.color, d.o ?? 1);
 function fillIndices(d) {
+  if (d.t) return { pts: d.pts, idx: d.t };
   const { u, v } = planeBasis(d.n);
   const pts = dist(d.pts[0], d.pts.at(-1)) < 1e-9 ? d.pts.slice(0, -1) : d.pts;
   if (pts.length < 3) return null;
   const faces = THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(dot(p, u), dot(p, v))), []);
   return faces.length ? { pts, idx: faces.flat() } : null;
+}
+/** Relleno sobre guía curva: triangula el contorno en pantalla, subdivide y proyecta cada vértice a la superficie. */
+function curvedFill(scr, wpp) {
+  if (!scr || scr.length < 3) return null;
+  let poly = resample(scr, clamp(Math.round(scr.length), 8, 160));
+  if (Math.hypot(poly[0][0] - poly.at(-1)[0], poly[0][1] - poly.at(-1)[1]) < 1) poly = poly.slice(0, -1);
+  const tris = THREE.ShapeUtils.triangulateShape(poly.map(([x, y]) => new THREE.Vector2(x, y)), []);
+  if (!tris.length) return null;
+  const ref = refineTris(poly, tris.flat(), 14, 6000);
+  const map = new Map(), pts = [], t = [];
+  ref.pts.forEach(([x, y], i) => { const h = surfaceXY(x, y, false); if (h) { map.set(i, pts.length); pts.push(lifted(h, wpp * 0.6).toArray()); } });
+  for (let i = 0; i < ref.idx.length; i += 3) {
+    const a = map.get(ref.idx[i]), b = map.get(ref.idx[i + 1]), c = map.get(ref.idx[i + 2]);
+    if (a !== undefined && b !== undefined && c !== undefined) t.push(a, b, c);
+  }
+  return t.length ? { pts, t } : null;
 }
 function geometry(d) {
   const g = new THREE.BufferGeometry();
@@ -610,11 +627,15 @@ function surfaceXY(x, y, warn = true) {
   go.holder.updateMatrixWorld(true);
   const hit = raycaster.intersectObject(go.mesh, false)[0];
   if (!hit) return null;
-  return { p: hit.point, n: hit.face.normal.clone().transformDirection(go.mesh.matrixWorld) };
+  const n = hit.face.normal.clone().transformDirection(go.mesh.matrixWorld);
+  if (n.dot(ray.direction) > 0) n.negate(); // cara visible: hacia la cámara
+  return { p: hit.point, n };
 }
 const surface = (e, warn) => surfaceXY(e.clientX, e.clientY, warn);
 /** Proyecta muestras de pantalla a la superficie (descarta las que no caen). */
-const projectScreen = (scr) => scr.map(([x, y]) => surfaceXY(x, y, false)).filter(Boolean);
+const projectScreen = (scr, r = 0) => scr.map(([x, y]) => surfaceXY(x, y, false)).filter(Boolean).map((h) => ({ p: lifted(h, r), n: h.n }));
+/** En una guía, separa el punto de la superficie r (radio del trazo) hacia la cámara: el tubo no queda medio enterrado. */
+const lifted = (s, r) => (activeGuideObj() ? s.p.clone().addScaledVector(s.n, r * 1.05) : s.p);
 
 function pickStroke(e, onlyEditable) {
   const objs = [];
@@ -706,9 +727,9 @@ stage.addEventListener('pointerdown', (e) => {
   if (!s) { if (activeGuideObj()) toast('Dibuja sobre la guía activa'); return; }
   const wpp = worldPerPixel(s.p);
   const r0 = (sizeOf(tool) / 2) * wpp * pressureOf(e, tool);
-  const a = s.p.toArray(), ck = colorKey();
+  const a = lifted(s, r0).toArray(), ck = colorKey();
   live = {
-    pointerId: e.pointerId, tool, step: wpp * 1.5, last: a, start: a, end: a, r0, rsum: r0, dirty: true, mesh: null,
+    pointerId: e.pointerId, tool, wpp, step: wpp * 1.5, last: a, start: a, end: a, r0, rsum: r0, dirty: true, mesh: null,
     scr: [[e.clientX, e.clientY]], scr0: [e.clientX, e.clientY], mode: null, holdAt: [e.clientX, e.clientY],
     data: { id: uid(), kind: tool === 'glow' ? 'glow' : 'pen', color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
@@ -778,7 +799,7 @@ function armHold() {
 function assistUpdate(x, y) {
   const l = live, [x0, y0] = l.scr0;
   const scr = l.mode === 'circle' ? circle2D([x0, y0], Math.max(4, Math.hypot(x - x0, y - y0)), 64) : resample([[x0, y0], [x, y]], 24);
-  const hits = projectScreen(scr);
+  const hits = projectScreen(scr, l.r0);
   if (hits.length < 2) return;
   l.data.pts = hits.map((h) => h.p.toArray());
   l.data.r = l.data.pts.map(() => l.r0);
@@ -797,12 +818,12 @@ function extend(e) {
   if (live.tool === 'shape') { extendShape(e); return; }
   const s = surface(e);
   if (!s) return;
-  live.end = s.p.toArray();
+  const r = (sizeOf(live.tool) / 2) * live.wpp * pressureOf(e, live.tool); // escala fija al empezar: grosor uniforme en profundidad
+  live.end = lifted(s, r).toArray();
   const alpha = 1 - 0.92 * state.stab;
   live.last = live.last.map((x, k) => x + (live.end[k] - x) * alpha);
   if (dist(live.last, d.pts.at(-1)) < live.step) return;
   d.pts.push(live.last);
-  const r = (sizeOf(live.tool) / 2) * worldPerPixel(s.p) * pressureOf(e, live.tool);
   d.r.push(r);
   live.rsum += r;
   live.dirty = true;
@@ -820,8 +841,9 @@ function extendShape(e) {
     const scr = state.shape === 'rect' ? resample([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], 64)
       : state.shape === 'ellipse' ? circle2D([0, 0], 1, 64).map(([cx, cy]) => [(x0 + x1) / 2 + (cx * (x1 - x0)) / 2, (y0 + y1) / 2 + (cy * (y1 - y0)) / 2])
         : resample([[x0, y0], [x1, y1]], 32);
-    const hits = projectScreen(scr);
+    const hits = projectScreen(scr, live.r0);
     if (hits.length < 2) return;
+    live.shapeScr = scr;
     d.pts = hits.map((h) => h.p.toArray());
     live.end = d.pts[state.shape === 'line' ? d.pts.length - 1 : d.pts.length >> 1]; // rect/elipse cierran en el inicio: usar el punto opuesto
   }
@@ -836,14 +858,18 @@ function commitLive(l) {
     const rcg = recognize(l.scr);
     const rAvg = l.rsum / d.r.length;
     const scr = rcg.type === 'line' ? resample([rcg.a, rcg.b], 24) : rcg.type === 'circle' ? circle2D(rcg.c, rcg.r, 64) : smoothScreen(l.scr, 6, 8, 300);
-    const hits = scr ? projectScreen(scr) : [];
+    const hits = scr ? projectScreen(scr, rAvg) : [];
     if (hits.length >= 2) { d.pts = hits.map((h) => h.p.toArray()); d.r = d.pts.map(() => rAvg); }
   }
   d.kind = strokeKind(l.tool);
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
-    if (dist(d.pts[0], d.pts.at(-1)) < 1e-9) d.pts = d.pts.slice(0, -1);
-    if (!fillIndices(d)) { toast('Relleno demasiado pequeño o inválido'); return; }
+    const curved = activeGuideObj() && curvedFill(l.tool === 'shape' ? l.shapeScr : l.scr, l.wpp);
+    if (curved) Object.assign(d, curved);
+    else {
+      if (dist(d.pts[0], d.pts.at(-1)) < 1e-9) d.pts = d.pts.slice(0, -1);
+      if (!fillIndices(d)) { toast('Relleno demasiado pequeño o inválido'); return; }
+    }
   } else if (l.tool === 'ink') d.r = taper(d.r);
   run(addMany([d, ...mirrorAll(d, mirrorPlanes(), uid)]));
 }

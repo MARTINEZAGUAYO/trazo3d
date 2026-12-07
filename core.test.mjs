@@ -13,8 +13,8 @@ const L = [{ id: 'l1', name: 'Capa 1', visible: true, locked: false }];
 test('buildTube: tamaños y índices en rango', () => {
   const { positions, indices } = buildTube([[0, 0, 0], [1, 0, 0], [2, 1, 0]], [0.1, 0.2, 0.1], Z, 6);
   const V = positions.length / 3;
-  assert.equal(V, 3 * 6 + 2);
-  assert.equal(indices.length, 2 * 6 * 6 + 6 * 6);
+  assert.equal(V, (3 + 4) * 6 + 2); // 3 anillos + 2 anillos de tapa por extremo + 2 puntas
+  assert.equal(indices.length, 2 * 6 * 6 + 2 * (2 * 6 * 6 + 6 * 3));
   assert.ok(indices.every((i) => i < V));
   assert.ok(positions.every(Number.isFinite));
 });
@@ -237,4 +237,42 @@ test('serialize/deserialize v3: guías, opacidad; guía inválida descartada', (
   assert.equal(r.guides.length, 1);
   assert.equal(r.dropped, 2);
   assert.equal(deserialize(JSON.stringify({ format: 'trazo3d', version: 2, strokes: [] })).guides.length, 0);
+});
+
+import { refineTris } from './core.js';
+test('buildTube: puntas redondas a distancia = radio del extremo', () => {
+  const { positions } = buildTube([[0, 0, 0], [1, 0, 0]], [0.5, 0.5], Z, 8);
+  const V = positions.length / 3;
+  const tipA = [positions[(V - 2) * 3], positions[(V - 2) * 3 + 1], positions[(V - 2) * 3 + 2]];
+  const tipB = [positions[(V - 1) * 3], positions[(V - 1) * 3 + 1], positions[(V - 1) * 3 + 2]];
+  assert.ok(nearV(tipA, [-0.5, 0, 0]) && nearV(tipB, [1.5, 0, 0]));
+  for (let i = 2 * 8; i < V - 2; i++) { // anillos de tapa sobre la semiesfera
+    const p = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+    assert.ok(near(dist(p, p[0] < 0.5 ? [0, 0, 0] : [1, 0, 0]), 0.5, 1e-6));
+  }
+});
+test('recognize: arco suave no se endereza; círculo irregular no es círculo', () => {
+  const arc = Array.from({ length: 41 }, (_, i) => [i * 7.5, 10 * Math.sin((i / 40) * Math.PI)]); // flecha 10 px en 300 px
+  assert.equal(recognize(arc).type, 'curve');
+  const wob = Array.from({ length: 65 }, (_, i) => { const t = (i / 64) * 2 * Math.PI; const r = 50 * (1 + 0.15 * Math.sin(3 * t)); return [Math.cos(t) * r, Math.sin(t) * r]; });
+  assert.equal(recognize(wob).type, 'curve');
+});
+test('refineTris: aristas ≤ máx, vértices compartidos (sin grietas), presupuesto', () => {
+  const pts = [[0, 0], [100, 0], [0, 100]];
+  const r = refineTris(pts, [0, 1, 2], 36, 10000);
+  assert.equal(r.idx.length / 3, 16); // 2 niveles: 4^2
+  assert.equal(r.pts.length, 15); // vértices de una malla triangular de orden 4: (4+1)(4+2)/2
+  for (let i = 0; i < r.idx.length; i += 3) for (let k = 0; k < 3; k++) {
+    const a = r.pts[r.idx[i + k]], b = r.pts[r.idx[i + (k + 1) % 3]];
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) <= 100 * Math.SQRT2 / 4 + 1e-9);
+  }
+  assert.ok(refineTris(pts, [0, 1, 2], 1, 100).idx.length / 3 <= 100);
+  assert.deepEqual(refineTris([], [], 10, 100), { pts: [], idx: [] });
+});
+test('serialize/deserialize: relleno curvo con triángulos t; t inválido descarta', () => {
+  const f = { id: 'f', kind: 'fill', color: '#ff0000', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.2]], r: [], t: [0, 1, 2, 1, 3, 2] };
+  const back = deserialize(serialize([f], L));
+  assert.deepEqual(back.strokes[0].t, f.t);
+  const bad = JSON.parse(serialize([f], L)); bad.strokes[0].t = [0, 1, 9];
+  assert.equal(deserialize(JSON.stringify(bad)).dropped, 1);
 });
