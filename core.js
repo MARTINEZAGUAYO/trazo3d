@@ -39,12 +39,15 @@ export function buildTube(pts, radii, n, segs = 6) {
   const N = pts.length;
   const pos = new Float32Array((N * segs + 2) * 3);
   const idx = [];
-  let prevT = null;
+  let prevT = null, prevU = null;
   for (let i = 0; i < N; i++) {
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N - 1, i + 1)];
     const T = norm(sub(b, a)) || prevT || anyPerp(n);
     prevT = T;
-    const u = norm(sub(n, scale(T, dot(n, T)))) || anyPerp(T); // normal del plano ⟂ T: marco estable
+    // Marco de rotación mínima: transporta u del punto anterior (sin giros bruscos en curvas 3D)
+    const proj = (w) => (w ? norm(sub(w, scale(T, dot(w, T)))) : null);
+    const u = proj(prevU) || proj(n) || anyPerp(T);
+    prevU = u;
     const v = cross(T, u);
     const r = radii[i];
     for (let k = 0; k < segs; k++) {
@@ -153,34 +156,207 @@ export class CommandStack {
   clear() { this.u.length = 0; this.r.length = 0; }
 }
 
+// ---- Trazado asistido (2D, en pantalla) ----
+/** Remuestreo uniforme por longitud de arco. pts: vectores de igual dimensión; n >= 2. */
+export function resample(pts, n) {
+  if (pts.length === 0 || n < 2) throw new Error('resample: entrada inválida');
+  const D = pts[0].length;
+  const d = (a, b) => Math.hypot(...a.map((x, k) => x - b[k]));
+  const acc = [0];
+  for (let i = 1; i < pts.length; i++) acc.push(acc[i - 1] + d(pts[i - 1], pts[i]));
+  const total = acc.at(-1);
+  if (total < EPS) return Array.from({ length: n }, () => pts[0].slice());
+  const out = [];
+  let j = 0;
+  for (let k = 0; k < n; k++) {
+    const t = (k / (n - 1)) * total;
+    while (j < pts.length - 2 && acc[j + 1] < t) j++;
+    const seg = acc[j + 1] - acc[j], f = seg > EPS ? (t - acc[j]) / seg : 0;
+    out.push(Array.from({ length: D }, (_, c) => pts[j][c] + (pts[j + 1][c] - pts[j][c]) * f));
+  }
+  return out;
+}
+/** Suavizado de Chaikin conservando extremos. */
+export function chaikin(pts, iters = 2) {
+  let p = pts;
+  for (let it = 0; it < iters && p.length > 2; it++) {
+    const q = [p[0]];
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[i], b = p[i + 1];
+      q.push(a.map((x, k) => 0.75 * x + 0.25 * b[k]), a.map((x, k) => 0.25 * x + 0.75 * b[k]));
+    }
+    q.push(p.at(-1));
+    p = q;
+  }
+  return p;
+}
+/** Reconoce el gesto en pantalla: línea, círculo o curva. pts: [[x,y]...] en px. */
+export function recognize(pts) {
+  if (pts.length < 2) return { type: 'curve' };
+  const a = pts[0], b = pts.at(-1);
+  let L = 0;
+  for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  const chord = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (L < 8) return { type: 'curve' };
+  if (chord > 0.6 * L) {
+    let dev = 0;
+    for (const p of pts) dev = Math.max(dev, Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / chord);
+    if (dev <= Math.max(3, 0.04 * chord)) return { type: 'line', a, b };
+  }
+  if (chord < 0.2 * L && pts.length >= 8) {
+    const c = [0, 0];
+    for (const p of pts) { c[0] += p[0] / pts.length; c[1] += p[1] / pts.length; }
+    const rs = pts.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]));
+    const r = rs.reduce((s, x) => s + x, 0) / rs.length;
+    const sd = Math.sqrt(rs.reduce((s, x) => s + (x - r) ** 2, 0) / rs.length);
+    if (r > 4 && sd / r < 0.15 && L > 0.8 * 2 * Math.PI * r) return { type: 'circle', c, r };
+  }
+  return { type: 'curve' };
+}
+export const circle2D = (c, r, n = 48) => Array.from({ length: n + 1 }, (_, i) => [c[0] + Math.cos((i / n) * 2 * Math.PI) * r, c[1] + Math.sin((i / n) * 2 * Math.PI) * r]);
+
+// ---- Borrado parcial y espejos ----
+/** Parte un trazo quitando los puntos marcados. Devuelve piezas (≥2 puntos) con ids de newId(). */
+export function splitStroke(d, remove, newId) {
+  const out = [];
+  let cur = null;
+  for (let i = 0; i <= d.pts.length; i++) {
+    if (i < d.pts.length && !remove[i]) {
+      if (!cur) cur = { pts: [], r: [] };
+      cur.pts.push(d.pts[i]); cur.r.push(d.r[i]);
+    } else if (cur) {
+      if (cur.pts.length >= 2) out.push({ ...d, id: newId(), pts: cur.pts, r: cur.r });
+      cur = null;
+    }
+  }
+  return out;
+}
+/** Copias para todos los subconjuntos no vacíos de planos espejo {n, c}. */
+export function mirrorAll(d, planes, newId) {
+  const out = [];
+  for (let mask = 1; mask < 1 << planes.length; mask++) {
+    let m = d;
+    planes.forEach((p, k) => { if (mask & (1 << k)) m = mirrorStroke(m, p.n, p.c, m.id); });
+    out.push({ ...m, id: newId() });
+  }
+  return out;
+}
+
+// ---- Guías 3D: parches en rejilla {rows, cols, pos:[x,y,z,...]} (fila i, columna j → índice i*cols+j) ----
+const P = (patch, i, j) => { const o = (i * patch.cols + j) * 3; return [patch.pos[o], patch.pos[o + 1], patch.pos[o + 2]]; };
+export const patchPoint = P;
+function makePatch(rows, cols, f) {
+  const pos = [];
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) pos.push(...f(i, j));
+  return { rows, cols, pos };
+}
+/** Superficie reglada: fila i une A[i] con B[i] en `cols` pasos. */
+export function rulingPatch(A, B, cols = 9) {
+  if (A.length !== B.length || A.length < 2 || cols < 2) throw new Error('rulingPatch: entrada inválida');
+  return makePatch(A.length, cols, (i, j) => { const t = j / (cols - 1); return A[i].map((x, k) => x + (B[i][k] - x) * t); });
+}
+/** Barrido: el perfil (columna 0 de cada fila = borde inicial) se traslada a lo largo de path. */
+export function sweepPatch(profile, path) {
+  if (profile.length < 2 || path.length < 2) throw new Error('sweepPatch: entrada inválida');
+  return makePatch(path.length, profile.length, (i, j) => add(profile[j], sub(path[i], path[0])));
+}
+/** Borde inicial (fila 0) del primer parche: la "línea naranja". */
+export const startEdge = (patch) => Array.from({ length: patch.cols }, (_, j) => P(patch, 0, j));
+/** Primitivas unitarias (caben en [-1,1]³). */
+export function primitivePatches(type, segs) {
+  const s = Math.max(3, Math.min(64, Math.round(segs)));
+  const ring = (rows, f) => makePatch(rows, s + 1, (i, j) => f(i / (rows - 1), ((j % s) / s) * Math.PI * 2));
+  if (type === 'sphere') {
+    const lat = Math.max(2, Math.round(s / 2));
+    return [ring(lat + 1, (t, a) => { const th = t * Math.PI; return [Math.cos(a) * Math.sin(th), Math.cos(th), Math.sin(a) * Math.sin(th)]; })];
+  }
+  if (type === 'tube') return [ring(5, (t, a) => [Math.cos(a), -1 + 2 * t, Math.sin(a)])];
+  if (type === 'pyramid') {
+    return [ring(5, (t, a) => [Math.cos(a) * (1 - t), -1 + 2 * t, Math.sin(a) * (1 - t)]), ring(2, (t, a) => [Math.cos(a) * t, -1, Math.sin(a) * t])];
+  }
+  if (type === 'cube') {
+    const n = Math.max(1, Math.min(8, Math.round(segs / 4))) + 1;
+    const face = (o, u, v) => makePatch(n, n, (i, j) => add(o, add(scale(u, (2 * i) / (n - 1)), scale(v, (2 * j) / (n - 1)))));
+    return [
+      face([-1, -1, 1], [1, 0, 0], [0, 1, 0]), face([1, -1, -1], [-1, 0, 0], [0, 1, 0]),
+      face([1, -1, 1], [0, 0, -1], [0, 1, 0]), face([-1, -1, -1], [0, 0, 1], [0, 1, 0]),
+      face([-1, 1, 1], [1, 0, 0], [0, 0, -1]), face([-1, -1, -1], [1, 0, 0], [0, 0, 1]),
+    ];
+  }
+  throw new Error(`Primitiva desconocida: ${type}`);
+}
+export function transformPatches(patches, m) {
+  return patches.map((p) => {
+    const pos = new Array(p.pos.length);
+    for (let o = 0; o < p.pos.length; o += 3) {
+      const x = p.pos[o], y = p.pos[o + 1], z = p.pos[o + 2];
+      pos[o] = m[0] * x + m[4] * y + m[8] * z + m[12];
+      pos[o + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      pos[o + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+    }
+    return { rows: p.rows, cols: p.cols, pos };
+  });
+}
+/** Malla de triángulos + segmentos de sección (líneas de la rejilla). */
+export function patchMesh(patches) {
+  let V = 0;
+  for (const p of patches) V += p.rows * p.cols;
+  const positions = new Float32Array(V * 3), idx = [], lines = [];
+  let base = 0;
+  for (const p of patches) {
+    positions.set(p.pos, base * 3);
+    const at = (i, j) => base + i * p.cols + j;
+    for (let i = 0; i < p.rows; i++) for (let j = 0; j < p.cols; j++) {
+      if (i < p.rows - 1 && j < p.cols - 1) idx.push(at(i, j), at(i + 1, j), at(i, j + 1), at(i, j + 1), at(i + 1, j), at(i + 1, j + 1));
+      if (j < p.cols - 1) lines.push(at(i, j), at(i, j + 1));
+      if (i < p.rows - 1) lines.push(at(i, j), at(i + 1, j));
+    }
+    base += p.rows * p.cols;
+  }
+  return { positions, indices: new Uint32Array(idx), lines: new Uint32Array(lines) };
+}
+
 // ---- Serialización ----
 export const FORMAT = 'trazo3d';
-export const VERSION = 2;
+export const VERSION = 3;
 export const TUBE_KINDS = new Set(['pen', 'glow']);
 export const FILL_KINDS = new Set(['fill', 'fillglow']);
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 export const defaultLayer = () => ({ id: 'l1', name: 'Capa 1', visible: true, locked: false });
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
-/** Stroke: {id, kind, color:'#rrggbb', layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos)}. */
-export function serialize(strokes, layers) {
+/**
+ * Stroke: {id, kind, color:'#rrggbb', o (opacidad 0..1), layer, n:[3], pts:[[3]...], r:[...] (vacío en rellenos)}.
+ * Guide: {id, name, patches, m:[16], opacity, visible, prim?, segs?}.
+ */
+export function serialize(strokes, layers, guides = []) {
   const q = (x) => Math.round(x * 1e4) / 1e4;
   return JSON.stringify({
     format: FORMAT, version: VERSION,
     layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
-    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q) })),
+    guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
+      patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.map(q) })) })),
+    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q) })),
   });
 }
 
 function validStroke(s) {
   if (!s || typeof s.id !== 'string' || !/^#[0-9a-f]{6}$/i.test(s.color)) return false;
+  if (s.o !== undefined && !(isNum(s.o) && s.o > 0 && s.o <= 1)) return false;
   if (!Array.isArray(s.n) || s.n.length !== 3 || !s.n.every(isNum)) return false;
   if (!Array.isArray(s.p) || !Array.isArray(s.r) || s.p.length % 3 || !s.p.every(isNum)) return false;
   if (TUBE_KINDS.has(s.kind)) return s.r.length >= 1 && s.p.length === s.r.length * 3 && s.r.every((x) => isNum(x) && x > 0);
   if (FILL_KINDS.has(s.kind)) return s.p.length >= 9 && s.r.length === 0;
   return false;
 }
+function validGuide(g) {
+  if (!g || typeof g.id !== 'string' || typeof g.name !== 'string' || !Array.isArray(g.m) || g.m.length !== 16 || !g.m.every(isNum)) return false;
+  if (!Array.isArray(g.patches) || !g.patches.length) return false;
+  return g.patches.every((p) => p && Number.isInteger(p.rows) && Number.isInteger(p.cols) && p.rows >= 2 && p.cols >= 2
+    && Array.isArray(p.pos) && p.pos.length === p.rows * p.cols * 3 && p.pos.every(isNum));
+}
 
-/** Entrada hostil: valida cada trazo; descarta inválidos y los cuenta. Migra v1→v2. */
+/** Entrada hostil: valida cada elemento; descarta inválidos y los cuenta. Migra v1→v3. */
 export function deserialize(text) {
   const d = JSON.parse(text);
   if (!d || d.format !== FORMAT) throw new Error('Archivo no es de Trazo 3D');
@@ -200,7 +376,18 @@ export function deserialize(text) {
     if (!layers.some((l) => l.id === layer)) { if (d.version >= 2) reassigned++; layer = layers[0].id; }
     const pts = [];
     for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
-    strokes.push({ id: s.id, kind: s.kind, color: s.color, layer, n, pts, r: s.r.slice() });
+    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice() });
   }
-  return { strokes, layers, dropped, reassigned };
+  const guides = [];
+  for (const g of d.version >= 3 && Array.isArray(d.guides) ? d.guides : []) {
+    if (!validGuide(g) || guides.some((x) => x.id === g.id)) { dropped++; continue; }
+    guides.push({
+      id: g.id, name: g.name.slice(0, 60), m: g.m.slice(), visible: g.visible !== false,
+      opacity: isNum(g.opacity) ? Math.min(1, Math.max(0, g.opacity)) : 0.25,
+      prim: typeof g.prim === 'string' ? g.prim : undefined, segs: isNum(g.segs) ? g.segs : undefined,
+      patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.slice() })),
+    });
+  }
+  return { strokes, layers, guides, dropped, reassigned };
 }
+export { IDENTITY };

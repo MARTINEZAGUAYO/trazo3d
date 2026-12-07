@@ -17,7 +17,6 @@
 </head>
 <body>
 <div id="stage"></div>
-<div id="marquee" hidden></div>
 
 <header id="top">
   <div class="group" id="planes" role="radiogroup" aria-label="Plano de dibujo">
@@ -31,14 +30,14 @@
     <button id="viewSide" data-icon="vside" title="Vista lateral"></button>
     <button id="viewTop" data-icon="vtop" title="Vista superior"></button>
     <button id="view3d" data-icon="cube" title="Vista 3D"></button>
-    <button id="ortho" data-icon="ortho" title="Ortográfica (sin perspectiva)"></button>
+    <button id="ortho" data-icon="ortho" title="Ortográfica (doble toque con 3 dedos)"></button>
   </div>
   <div class="group">
     <button id="undo" data-icon="undo" title="Deshacer (toque con 2 dedos)" disabled></button>
     <button id="redo" data-icon="redo" title="Rehacer (toque con 3 dedos)" disabled></button>
   </div>
   <div class="group">
-    <button id="layersBtn" data-icon="layers" title="Capas" data-panel="layersPanel"></button>
+    <button id="layersBtn" data-icon="layers" title="Capas y guías" data-panel="layersPanel"></button>
     <button id="menuBtn" data-icon="menu" title="Menú" data-panel="menu"></button>
   </div>
 </header>
@@ -51,37 +50,61 @@
   <button data-tool="glow" data-icon="glow" title="Luz"></button>
   <button data-tool="shape" data-icon="shape" title="Formas: línea, rectángulo, elipse"></button>
   <button data-tool="fill" data-icon="fill" title="Relleno (lazo)"></button>
-  <button data-tool="erase" data-icon="erase" title="Borrar trazo"></button>
+  <button data-tool="erase" data-icon="erase" title="Borrador / Aspirar"></button>
+  <button data-tool="guide" data-icon="guide" title="Guía 3D: dibujar, doblar, primitivas"></button>
   <button data-tool="anchor" data-icon="anchor" title="Anclar plano a un trazo"></button>
   <hr>
-  <button id="sym" data-icon="sym" title="Simetría (espejo en vivo)"></button>
+  <button id="assist" data-icon="ruler" title="Asistente de formas: corrige a recta/círculo/curva; mantén el lápiz quieto para enderezar"></button>
+  <button id="mirrorBtn" data-icon="sym" title="Espejo X/Y/Z" data-panel="mirrorPanel"></button>
   <input id="size" type="range" min="1" max="40" step="0.5" value="3" title="Grosor" aria-label="Grosor">
-  <button id="colorBtn" title="Color" data-panel="colorPanel"><span id="swatch"></span></button>
+  <button id="brushBtn" title="Color y pincel" data-panel="brushPanel"><span id="swatch"></span></button>
 </aside>
 
 <div id="subbar" class="bar" hidden>
-  <span class="shapeOnly">
+  <span class="sub" data-for="shape">
     <button data-shape="line" data-icon="line" title="Línea"></button>
     <button data-shape="rect" data-icon="rect" title="Rectángulo"></button>
     <button data-shape="ellipse" data-icon="ellipse" title="Elipse"></button>
     <span class="sep"></span>
     <button id="shapeFill" title="Rellenar forma">Rellenar</button>
   </span>
-  <button id="fillGlow" class="fillOnly" title="Relleno luminoso">Luminoso</button>
+  <button id="fillGlow" class="sub" data-for="fill shapefill" title="Relleno luminoso">Luminoso</button>
+  <span class="sub" data-for="erase">
+    <button data-erase="partial" title="Borra solo lo que tocas">Borrador</button>
+    <button data-erase="whole" title="Elimina trazos completos">Aspirar</button>
+  </span>
+  <span class="sub" data-for="guide">
+    <button data-gmode="draw" title="Dibuja una curva: la guía se crea perpendicular a la vista">Dibujar</button>
+    <button data-gmode="bend" title="Dobla la guía activa desde su borde naranja">Doblar</button>
+    <button data-gmode="move" data-icon="move" title="Mover / rotar / escalar la guía"></button>
+    <span class="sep"></span>
+    <button data-prim="cube" title="Cubo">Cubo</button>
+    <button data-prim="pyramid" title="Pirámide / cono">Pirámide</button>
+    <button data-prim="sphere" title="Esfera">Esfera</button>
+    <button data-prim="tube" title="Tubo / cilindro">Tubo</button>
+    <label class="mini" title="Segmentos de la primitiva">Seg <input id="segs" type="range" min="3" max="32" step="1" value="12"><output id="segsOut">12</output></label>
+    <span class="sep"></span>
+    <label class="mini" title="Opacidad de la guía">Opac <input id="gOpacity" type="range" min="0" max="0.9" step="0.05" value="0.14"></label>
+    <button id="usePlane" title="Volver al plano de trabajo">Plano</button>
+    <button id="delGuide" data-icon="trash" title="Eliminar guía activa"></button>
+  </span>
 </div>
 
 <div id="selBar" class="bar" hidden>
+  <button data-selmode="add" title="Pasa el lápiz sobre los trazos para seleccionarlos">Seleccionar</button>
+  <button data-selmode="remove" title="Pasa el lápiz para deseleccionar">Quitar</button>
   <span id="selCount"></span>
   <span class="sep"></span>
   <button data-mode="translate" data-icon="move" title="Mover"></button>
   <button data-mode="rotate" data-icon="rotate" title="Rotar"></button>
   <button data-mode="scale" data-icon="scale" title="Escalar"></button>
+  <button id="tcSnap" data-icon="magnet" title="Pasos de 15° y 0,25"></button>
   <span class="sep"></span>
   <button id="selDup" data-icon="dup" title="Duplicar"></button>
-  <button id="selMirror" data-icon="sym" title="Copia en espejo"></button>
+  <button id="selMirror" data-icon="sym" title="Duplicar en espejo (ejes activos o según la vista)"></button>
   <button id="selLayer" data-icon="layers" title="Mover a la capa activa"></button>
   <button id="selDel" data-icon="trash" title="Eliminar"></button>
-  <button id="selNone" data-icon="x" title="Deseleccionar"></button>
+  <button id="selNone" data-icon="x" title="Deseleccionar todo"></button>
 </div>
 
 <div id="planePanel" class="panel" hidden>
@@ -96,14 +119,29 @@
   <label class="check"><input type="checkbox" id="snapGrid"> Imán a rejilla (formas)</label>
 </div>
 
-<div id="colorPanel" class="panel" hidden>
+<div id="mirrorPanel" class="panel" hidden>
+  <label class="check"><input type="checkbox" id="mirrorOn"> Espejo activado</label>
+  <div class="row axes">
+    <button data-axis="x" class="ax-x">X</button>
+    <button data-axis="y" class="ax-y">Y</button>
+    <button data-axis="z" class="ax-z">Z</button>
+  </div>
+</div>
+
+<div id="brushPanel" class="panel" hidden>
   <div id="swatches"></div>
   <label class="check">Otro color <input id="color" type="color" value="#ffffff"></label>
+  <label>Opacidad <input id="opacity" type="range" min="0.05" max="1" step="0.05" value="1"><output id="opacityOut">100%</output></label>
+  <label>Estabilizar <input id="stab" type="range" min="0" max="0.95" step="0.05" value="0.55"><output id="stabOut">55%</output></label>
+  <button id="eyedrop" data-icon="drop">Cuentagotas (toca un trazo)</button>
 </div>
 
 <div id="layersPanel" class="panel" hidden>
+  <div class="ptitle">Capas</div>
   <div id="layerList"></div>
   <button id="addLayer" data-icon="plus">Nueva capa</button>
+  <div class="ptitle">Guías</div>
+  <div id="guideList"></div>
 </div>
 
 <div id="menu" class="panel" hidden>
@@ -112,8 +150,9 @@
   <button id="saveFile">Guardar archivo</button>
   <button id="openFile">Abrir archivo</button>
   <label class="check"><input type="checkbox" id="bloom" checked> Brillo de luces</label>
-  <label class="check"><input type="checkbox" id="grid" checked> Mostrar rejilla</label>
+  <label class="check"><input type="checkbox" id="grid" checked> Mostrar rejilla y guías</label>
   <label class="check"><input type="checkbox" id="fingerDraw"> Dibujar con el dedo</label>
+  <div class="help">Gestos: 1 dedo gira · 2 dedos zoom/desplazar · doble toque = vista exacta más cercana · mantener = fijar centro de giro · 3 dedos arriba/abajo = campo de visión · doble toque con 3 dedos = ortográfica</div>
   <button id="clearAll" class="danger">Borrar todo</button>
   <input type="file" id="fileIn" accept=".json,application/json" hidden>
 </div>

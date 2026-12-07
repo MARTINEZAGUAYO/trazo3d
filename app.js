@@ -6,13 +6,15 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
-  buildTube, smooth, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorStroke, nearest2D,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, dot,
+  buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
+  resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
 // ---------- Iconos ----------
 const ICONS = {
@@ -20,6 +22,7 @@ const ICONS = {
   marker: 'M9 3h6v12H9z M9 15l1 6h4l1-6', glow: 'M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M19 5l-2 2 M7 17l-2 2',
   shape: 'M3 4h9v9H3z M16.5 17.5m-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0', fill: 'M4 4h16v16H4z M4 12l8-8 M4 20L20 4 M12 20l8-8',
   erase: 'M16 3l5 5-11 11H5l-2-2z M9 21h12 M10 9l5 5', anchor: 'M12 6v15 M5 13a7 7 0 0 0 14 0 M9 9h6 M12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 0 0 0-3z',
+  guide: 'M3 18c4-9 14-9 18 0 M3 18l3-12 M21 18l-3-12 M6 6c3-2 9-2 12 0 M12 4v12', ruler: 'M3 17L17 3l4 4L7 21z M7 13l2 2 M10 10l2 2 M13 7l2 2',
   sym: 'M12 2v20 M9 6L3 18h6z M15 6l6 12h-6z', undo: 'M9 14L4 9l5-5 M4 9h11a5 5 0 0 1 0 10h-3', redo: 'M15 14l5-5-5-5 M20 9H9a5 5 0 0 0 0 10h3',
   layers: 'M12 3l9 5-9 5-9-5z M3 13l9 5 9-5', menu: 'M4 6h16 M4 12h16 M4 18h16', plane: 'M3 17l6-11h12l-6 11z M9 14h6',
   move: 'M12 3v18 M3 12h18 M9 6l3-3 3 3 M9 18l3 3 3-3 M6 9l-3 3 3 3 M18 9l3 3-3 3', rotate: 'M20 12a8 8 0 1 1-3-6.3 M20 4v5h-5',
@@ -28,6 +31,7 @@ const ICONS = {
   cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5', vfront: 'M5 5h14v14H5z', vside: 'M8 4l8 3v14l-8-3z',
   vtop: 'M3 9l9-5 9 5-9 5z', ortho: 'M4 4h16v16H4z M4 12h16 M12 4v16', x: 'M6 6l12 12 M18 6L6 18', plus: 'M12 5v14 M5 12h14',
   line: 'M4 20L20 4', rect: 'M4 6h16v12H4z', ellipse: 'M3 12a9 6 0 1 0 18 0a9 6 0 1 0-18 0', edit: 'M4 20l4-1 11-11-3-3L5 16z',
+  magnet: 'M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4', drop: 'M14 4l6 6-2 2-6-6z M12 8l-8 8v4h4l8-8',
 };
 const icon = (k) => `<svg viewBox="0 0 24 24"><path d="${ICONS[k]}"/></svg>`;
 $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
@@ -64,12 +68,22 @@ scene.add(floorGrid);
 const workGrid = new THREE.GridHelper(12, 48, 0x6a6a80, 0x22222b);
 Object.assign(workGrid.material, { transparent: true, opacity: 0.55, depthWrite: false });
 scene.add(workGrid);
-const symLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0x4da3ff }));
-symLine.visible = false;
-scene.add(symLine);
+
+// Planos espejo (X rojo, Y verde, Z azul), por el origen
+const MIRROR_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+const mirrorVis = {};
+for (const [k, color] of [['x', 0xff5050], ['y', 0x50ff78], ['z', 0x50a0ff]]) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false }));
+  m.lookAt(...MIRROR_AXES[k]);
+  m.visible = false;
+  scene.add(m);
+  mirrorVis[k] = m;
+}
 
 const strokeRoot = new THREE.Group();
 scene.add(strokeRoot);
+const guideRoot = new THREE.Group();
+scene.add(guideRoot);
 
 const ring = (color) => {
   const m = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 24), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false }));
@@ -88,19 +102,24 @@ scene.add(tcHelper);
 // ---------- Estado ----------
 const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'glow', 'shape', 'fill']);
 const state = {
-  tool: 'pen', shape: 'line', shapeFill: false, fillGlow: true, sym: false, snapGrid: false, snapPts: true,
-  bloom: true, fingerDraw: false, ortho: false, penSeen: false,
-  size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3 },
+  tool: 'pen', shape: 'line', shapeFill: false, fillGlow: true, snapGrid: false, snapPts: true,
+  bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
+  guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.55, eyedrop: false,
+  mirror: { on: false, x: true, y: false, z: false },
+  size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
   color: { pen: '#ffffff', ink: '#ffffff', marker: '#ffffff', glow: '#ffb347', shape: '#ffffff', fill: '#ffb347' },
+  opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion() },
   activeLayer: 'l1',
 };
 let layers = [defaultLayer()];
+let guides = [];
 const layerGroups = new Map();
+const guideObjs = new Map(); // id → {holder, mesh, lines, edge}
 const strokes = new Map(); // id → {data, mesh}
 const selected = new Set();
 const stack = new CommandStack();
-let live = null, erasing = null, marquee = null, rec = null;
+let live = null, erasing = null, selGesture = null, rec = null, tween = null;
 const frame = { u: new THREE.Vector3(1, 0, 0), v: new THREE.Vector3(0, 1, 0), n: new THREE.Vector3(0, 0, 1), q: new THREE.Quaternion() };
 const workPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
@@ -113,6 +132,7 @@ tc.addEventListener('change', requestRender);
 function draw() { state.bloom ? composer.render() : renderer.render(scene, camera); }
 renderer.setAnimationLoop((t) => {
   if (rec) stepRecording(t);
+  if (tween) stepTween(t);
   if (live && live.dirty) refreshLive();
   if (!needsRender) return;
   needsRender = false;
@@ -132,7 +152,7 @@ addEventListener('resize', () => {
   requestRender();
 });
 
-// ---------- Cámara perspectiva / ortográfica ----------
+// ---------- Cámara ----------
 const halfFov = () => Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
 function setOrtho(on) {
   if (on === state.ortho) return;
@@ -157,15 +177,32 @@ function setOrtho(on) {
   saveViewSoon();
   requestRender();
 }
+/** Mitad de la altura visible en el punto de mira. */
+const halfHeight = () => (state.ortho ? ortho.top / ortho.zoom : camera.position.distanceTo(controls.target) * halfFov());
 const worldPerPixel = (p) => (state.ortho
   ? (ortho.top - ortho.bottom) / ortho.zoom / canvas.clientHeight
   : (2 * camera.position.distanceTo(p) * halfFov()) / canvas.clientHeight);
+function setFov(fov) { // zoom de dolly: conserva el encuadre en el punto de mira
+  const h = halfHeight();
+  persp.fov = clamp(fov, 12, 100);
+  persp.updateProjectionMatrix();
+  const dir = persp.position.clone().sub(controls.target).normalize();
+  persp.position.copy(controls.target).addScaledVector(dir, h / halfFov());
+  controls.update();
+}
+function stepTween(t) {
+  if (tween.t0 === null) tween.t0 = t;
+  const k = Math.min(1, (t - tween.t0) / 250), e = k * (2 - k);
+  controls.target.lerpVectors(tween.from, tween.to, e);
+  controls.update();
+  if (k >= 1) tween = null;
+}
 
 // ---------- Plano de trabajo ----------
 const BASES = { front: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], side: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], floor: [[1, 0, 0], [0, 0, -1], [0, 1, 0]] };
 const AX = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
-const GRID_Q = new THREE.Quaternion().setFromAxisAngle(AX.x, Math.PI / 2); // GridHelper: XZ → plano UV
-const STEP = 0.25; // celda de la rejilla
+const GRID_Q = new THREE.Quaternion().setFromAxisAngle(AX.x, Math.PI / 2);
+const STEP = 0.25;
 function updatePlane() {
   const P = state.plane;
   const base = P.key === 'view' ? P.viewQ.clone()
@@ -186,15 +223,12 @@ function updatePlane() {
   $('#depthOut').value = depth.toFixed(2);
   $('#yaw').value = P.yaw; $('#yawOut').value = `${P.yaw}°`;
   $('#tilt').value = P.tilt; $('#tiltOut').value = `${P.tilt}°`;
-  $$('#planes [data-plane]').forEach((b) => b.classList.toggle('on', b.dataset.plane === P.key));
-  const a = P.pivot.clone().addScaledVector(frame.v, -20), b = P.pivot.clone().addScaledVector(frame.v, 20);
-  symLine.geometry.setFromPoints([a, b]);
-  symLine.visible = state.sym && workGrid.visible;
+  $$('#planes [data-plane]').forEach((b) => b.classList.toggle('on', state.activeGuide === 'plane' && b.dataset.plane === P.key));
   placeGrid();
+  updateHelpers();
   saveViewSoon();
-  requestRender();
 }
-function inPlane(p) { // coordenadas (du, dv) relativas al pivote
+function inPlane(p) {
   const rel = p.clone().sub(state.plane.pivot);
   return [rel.dot(frame.u), rel.dot(frame.v)];
 }
@@ -206,6 +240,140 @@ function placeGrid() {
   workGrid.position.copy(fromPlane(Math.round(du / STEP) * STEP, Math.round(dv / STEP) * STEP));
 }
 const snapToGrid = (p) => { const [du, dv] = inPlane(p); return fromPlane(Math.round(du / STEP) * STEP, Math.round(dv / STEP) * STEP); };
+function usePlane(key) {
+  state.activeGuide = 'plane';
+  if (key) state.plane.key = key;
+  updatePlane();
+  renderGuides();
+  updateGizmo();
+}
+/** Visibilidad de ayudas según rejilla, guía activa y espejo. */
+function updateHelpers() {
+  const show = $('#grid').checked;
+  floorGrid.visible = show;
+  workGrid.visible = show && state.activeGuide === 'plane';
+  guideRoot.visible = show;
+  for (const k of 'xyz') mirrorVis[k].visible = show && state.mirror.on && state.mirror[k];
+  for (const g of guides) styleGuide(g);
+  requestRender();
+}
+
+// ---------- Guías 3D ----------
+const guideById = (id) => guides.find((g) => g.id === id);
+const activeGuideObj = () => (state.activeGuide === 'plane' ? null : guideObjs.get(state.activeGuide));
+function buildGuideObj(g) {
+  const { positions, indices, lines } = patchMesh(g.patches);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x7f95ff, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+  const lgeo = new THREE.BufferGeometry();
+  lgeo.setAttribute('position', geo.getAttribute('position'));
+  lgeo.setIndex(new THREE.BufferAttribute(lines, 1));
+  const lineObj = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: 0x9fb4ff, transparent: true, depthWrite: false }));
+  const holder = new THREE.Group();
+  holder.add(mesh, lineObj);
+  let edge = null;
+  if (g.patches.length === 1) {
+    edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints(startEdge(g.patches[0]).map((p) => new THREE.Vector3(...p))), new THREE.LineBasicMaterial({ color: 0xff9a2e }));
+    holder.add(edge);
+  }
+  new THREE.Matrix4().fromArray(g.m).decompose(holder.position, holder.quaternion, holder.scale);
+  holder.updateMatrixWorld(true);
+  return { holder, mesh, lines: lineObj, edge };
+}
+function styleGuide(g) {
+  const o = guideObjs.get(g.id);
+  if (!o) return;
+  const active = state.activeGuide === g.id;
+  o.holder.visible = g.visible;
+  o.mesh.material.opacity = g.opacity * (active ? 1 : 0.35);
+  o.lines.material.opacity = Math.min(1, (g.opacity * 1.6 + 0.12) * (active ? 1 : 0.3));
+  if (o.edge) o.edge.visible = active;
+}
+function addGuideObj(g) {
+  const o = buildGuideObj(g);
+  guideObjs.set(g.id, o);
+  guideRoot.add(o.holder);
+  styleGuide(g);
+}
+function removeGuideObj(id) {
+  const o = guideObjs.get(id);
+  if (!o) return;
+  if (tc.object === o.holder) tc.detach();
+  guideRoot.remove(o.holder);
+  o.mesh.geometry.dispose();
+  o.lines.geometry.dispose();
+  o.edge?.geometry.dispose();
+  guideObjs.delete(id);
+}
+const guidePatchesWorld = (g) => transformPatches(g.patches, g.m);
+// Comandos de guía (la guía activa sigue al documento)
+const addGuideCmd = (g) => {
+  let prevActive;
+  return {
+    do: () => { guides.push(g); addGuideObj(g); prevActive = state.activeGuide; state.activeGuide = g.id; },
+    undo: () => { guides = guides.filter((x) => x !== g); removeGuideObj(g.id); state.activeGuide = guideById(prevActive) ? prevActive : 'plane'; },
+  };
+};
+const removeGuideCmd = (g) => {
+  const i = guides.indexOf(g);
+  return {
+    do: () => { guides = guides.filter((x) => x !== g); removeGuideObj(g.id); if (state.activeGuide === g.id) state.activeGuide = 'plane'; },
+    undo: () => { guides.splice(i, 0, g); addGuideObj(g); state.activeGuide = g.id; },
+  };
+};
+const updateGuideCmd = (g, before, after) => ({ // before/after: {patches, m, prim, segs}
+  do: () => { Object.assign(g, after); removeGuideObj(g.id); addGuideObj(g); },
+  undo: () => { Object.assign(g, before); removeGuideObj(g.id); addGuideObj(g); },
+});
+const guideShape = (g) => ({ patches: g.patches, m: g.m, prim: g.prim, segs: g.segs });
+function nextGuideName(base) { let k = 1; while (guides.some((g) => g.name === `${base} ${k}`)) k++; return `${base} ${k}`; }
+function createPrimitive(prim) {
+  const s = halfHeight() * 0.3;
+  const m = new THREE.Matrix4().compose(controls.target.clone(), new THREE.Quaternion(), new THREE.Vector3(s, s, s)).elements.slice();
+  const g = { id: uid(), name: nextGuideName({ cube: 'Cubo', pyramid: 'Pirámide', sphere: 'Esfera', tube: 'Tubo' }[prim]), prim, segs: state.segs,
+    patches: primitivePatches(prim, state.segs), m, opacity: 0.14, visible: true };
+  run(addGuideCmd(g));
+  toast(`${g.name}: dibuja sobre ella o usa Mover para ajustarla`);
+}
+/** Plano perpendicular a la vista que pasa por p. */
+const viewPlaneThrough = (p) => new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), p);
+function finishGuideDraw(l) {
+  const scr = smoothScreen(l.scr, 12, 8, 64);
+  if (!scr) return;
+  const plane = viewPlaneThrough(controls.target), L = halfHeight();
+  const A = [], B = [];
+  for (const [x, y] of scr) {
+    const ray = castXY(x, y).ray;
+    const p = ray.intersectPlane(plane, new THREE.Vector3());
+    if (!p) continue;
+    A.push(p.clone().addScaledVector(ray.direction, -L).toArray());
+    B.push(p.clone().addScaledVector(ray.direction, L).toArray());
+  }
+  if (A.length < 2) return;
+  run(addGuideCmd({ id: uid(), name: nextGuideName('Guía'), patches: [rulingPatch(A, B, 9)], m: IDENTITY.slice(), opacity: 0.14, visible: true }));
+  toast('Guía creada: gira la vista y dibuja sobre ella');
+}
+function finishGuideBend(l) {
+  const g = guideById(state.activeGuide);
+  const scr = smoothScreen(l.scr, 12, 6, 48);
+  if (!g || !scr) return;
+  const edge = startEdge(guidePatchesWorld(g)[0]);
+  const plane = viewPlaneThrough(new THREE.Vector3(...edge[Math.floor(edge.length / 2)]));
+  const path = [];
+  for (const [x, y] of scr) { const p = castXY(x, y).ray.intersectPlane(plane, new THREE.Vector3()); if (p) path.push(p.toArray()); }
+  if (path.length < 2) return;
+  run(updateGuideCmd(g, guideShape(g), { patches: [sweepPatch(edge, path)], m: IDENTITY.slice(), prim: undefined, segs: undefined }));
+}
+/** Remuestrea y suaviza un trazo en pantalla; null si es demasiado corto. */
+function smoothScreen(scr, spacing, nMin, nMax) {
+  let L = 0;
+  for (let i = 1; i < scr.length; i++) L += Math.hypot(scr[i][0] - scr[i - 1][0], scr[i][1] - scr[i - 1][1]);
+  if (L < 12) return null;
+  return resample(chaikin(resample(scr, clamp(Math.round(L / 6), 4, 300)), 2), clamp(Math.round(L / spacing), nMin, nMax));
+}
 
 // ---------- Capas y trazos ----------
 const layerById = (id) => layers.find((l) => l.id === id);
@@ -218,19 +386,19 @@ function groupFor(id) {
 }
 const matCache = new Map();
 const selMat = new THREE.MeshBasicMaterial({ color: 0x4da3ff, side: THREE.DoubleSide });
-function material(kind, color) {
-  const key = kind + color;
+function material(kind, color, o = 1) {
+  const key = `${kind}${color}${o}`;
   if (!matCache.has(key)) {
     const c = new THREE.Color(color);
-    const glow = kind === 'glow' || kind === 'fillglow';
-    if (glow) c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
+    if (kind === 'glow' || kind === 'fillglow') c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
     const m = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
-    if (kind === 'fill') Object.assign(m, { transparent: true, opacity: 0.85, depthWrite: false });
+    const op = kind === 'fill' ? o * 0.85 : o;
+    if (op < 1) Object.assign(m, { transparent: true, opacity: op, depthWrite: false });
     matCache.set(key, m);
   }
   return matCache.get(key);
 }
-/** Triangulación de un relleno en su plano. Devuelve índices o null si es degenerado. */
+const matFor = (d) => material(d.kind, d.color, d.o ?? 1);
 function fillIndices(d) {
   const { u, v } = planeBasis(d.n);
   const pts = dist(d.pts[0], d.pts.at(-1)) < 1e-9 ? d.pts.slice(0, -1) : d.pts;
@@ -254,7 +422,7 @@ function geometry(d) {
 }
 function addStroke(d) {
   if (!layerById(d.layer)) d = { ...d, layer: layers[0].id };
-  const mesh = new THREE.Mesh(geometry(d), material(d.kind, d.color));
+  const mesh = new THREE.Mesh(geometry(d), matFor(d));
   mesh.userData.id = d.id;
   groupFor(d.layer).add(mesh);
   strokes.set(d.id, { data: d, mesh });
@@ -287,15 +455,17 @@ const deleteLayerCmd = (l) => {
     undo: () => { layers.splice(index, 0, l); groupFor(l.id); list.forEach(addStroke); },
   };
 };
-const renameCmd = (l, before, after) => ({ do: () => { l.name = after; }, undo: () => { l.name = before; } });
+const renameCmd = (o, before, after) => ({ do: () => { o.name = after; }, undo: () => { o.name = before; } });
 function fixActive() { if (!layerById(state.activeLayer)) state.activeLayer = layers.at(-1).id; }
 
 function changed() {
   $('#undo').disabled = !stack.canUndo;
   $('#redo').disabled = !stack.canRedo;
   snapCache = null;
+  updatePlane();
   refreshSelection();
   renderLayers();
+  renderGuides();
   saveDocSoon();
   requestRender();
 }
@@ -304,14 +474,15 @@ const redo = () => { if (stack.redo()) changed(); };
 const allData = () => [...strokes.values()].map((s) => s.data);
 const selData = () => [...selected].map((id) => strokes.get(id).data);
 
-// ---------- Selección y transformación ----------
+// ---------- Gizmo: selección o guía ----------
 let tcStart = null;
 tc.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
-tc.addEventListener('mouseDown', () => { pivot.updateMatrix(); tcStart = pivot.matrix.clone(); });
-const tcDelta = () => { pivot.updateMatrix(); return pivot.matrix.clone().multiply(tcStart.clone().invert()); };
+tc.addEventListener('mouseDown', () => { tc.object.updateMatrix(); tcStart = tc.object.matrix.clone(); });
 tc.addEventListener('objectChange', () => {
   if (!tcStart) return;
-  const m = tcDelta();
+  tc.object.updateMatrix();
+  if (tc.object !== pivot) { tc.object.updateMatrixWorld(true); return; }
+  const m = pivot.matrix.clone().multiply(tcStart.clone().invert());
   for (const id of selected) {
     const mesh = strokes.get(id).mesh;
     mesh.matrixAutoUpdate = false;
@@ -322,52 +493,84 @@ tc.addEventListener('objectChange', () => {
 });
 tc.addEventListener('mouseUp', () => {
   if (!tcStart) return;
-  const m = tcDelta();
+  const obj = tc.object;
+  obj.updateMatrix();
+  const start = tcStart;
   tcStart = null;
+  if (obj !== pivot) { // guía
+    const g = guideById(state.activeGuide);
+    if (g && !obj.matrix.equals(start)) run(updateGuideCmd(g, guideShape(g), { ...guideShape(g), m: obj.matrix.elements.slice() }));
+    return;
+  }
+  const m = obj.matrix.clone().multiply(start.clone().invert());
   if (m.equals(new THREE.Matrix4())) return;
   try {
     const before = selData();
     run(replaceCmd(before, before.map((d) => transformStroke(d, m.elements))));
   } catch (err) { toast('Transformación no válida: ' + err.message); refreshSelection(); }
 });
+function updateGizmo() {
+  const go = activeGuideObj();
+  if (state.tool === 'select' && selected.size) {
+    if (tc.object !== pivot) tc.attach(pivot);
+  } else if (state.tool === 'guide' && state.guideMode === 'move' && go && guideById(state.activeGuide).visible) {
+    if (tc.object !== go.holder) tc.attach(go.holder);
+  } else tc.detach();
+  requestRender();
+}
 function refreshSelection() {
   for (const id of [...selected]) if (!strokes.has(id) || !editable(strokes.get(id).data.layer)) selected.delete(id);
   for (const { data, mesh } of strokes.values()) {
-    mesh.material = selected.has(data.id) ? selMat : material(data.kind, data.color);
+    mesh.material = selected.has(data.id) ? selMat : matFor(data);
     mesh.matrixAutoUpdate = true;
     mesh.matrix.identity();
     mesh.updateMatrix();
   }
-  if (selected.size && state.tool === 'select') {
+  if (selected.size) {
     const box = new THREE.Box3();
     for (const d of selData()) for (const p of d.pts) box.expandByPoint(new THREE.Vector3(...p));
     box.getCenter(pivot.position);
     pivot.rotation.set(0, 0, 0);
     pivot.scale.set(1, 1, 1);
-    tc.attach(pivot);
-    $('#selCount').textContent = `${selected.size} sel.`;
-  } else tc.detach();
-  $('#selBar').hidden = !selected.size || state.tool !== 'select';
-  requestRender();
+  }
+  $('#selCount').textContent = `${selected.size}`;
+  $$('#selBar button:not([data-selmode])').forEach((b) => { b.disabled = !selected.size; });
+  $('#selBar').hidden = state.tool !== 'select';
+  updateGizmo();
+  updateSwatch();
 }
 function setTcMode(mode) {
   tc.setMode(mode);
-  $$('#selBar [data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  $$('#selBar [data-mode], #subbar [data-gmode]').forEach((b) => { if (b.dataset.mode) b.classList.toggle('on', b.dataset.mode === mode); });
 }
 const translation = (v) => new THREE.Matrix4().makeTranslation(v.x, v.y, v.z).elements;
 function selectOnly(list) { selected.clear(); list.forEach((d) => selected.add(d.id)); refreshSelection(); }
+const mirrorPlanes = () => (state.mirror.on ? 'xyz'.split('').filter((k) => state.mirror[k]).map((k) => ({ n: MIRROR_AXES[k], c: 0 })) : []);
 $$('#selBar [data-mode]').forEach((b) => (b.onclick = () => setTcMode(b.dataset.mode)));
+$$('#selBar [data-selmode]').forEach((b) => (b.onclick = () => setSelMode(b.dataset.selmode)));
+function setSelMode(m) { state.selMode = m; $$('#selBar [data-selmode]').forEach((b) => b.classList.toggle('on', b.dataset.selmode === m)); }
+$('#tcSnap').onclick = (e) => {
+  state.tcSnap = !state.tcSnap;
+  e.currentTarget.classList.toggle('on', state.tcSnap);
+  tc.setRotationSnap(state.tcSnap ? THREE.MathUtils.degToRad(15) : null);
+  tc.setTranslationSnap(state.tcSnap ? STEP : null);
+  tc.setScaleSnap(state.tcSnap ? 0.25 : null);
+};
 $('#selDup').onclick = () => {
-  const m = translation(frame.u.clone().multiplyScalar(0.5));
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  const m = translation(right.multiplyScalar(halfHeight() * 0.15));
   const copies = selData().map((d) => transformStroke(d, m, uid()));
   run(addMany(copies));
   selectOnly(copies);
+  toast(`${copies.length} trazos duplicados`);
 };
 $('#selMirror').onclick = () => {
-  const u = frame.u.toArray();
-  let maxU = -Infinity;
-  for (const d of selData()) for (const p of d.pts) maxU = Math.max(maxU, dot(p, u));
-  const copies = selData().map((d) => mirrorStroke(d, u, maxU, uid()));
+  let planes = mirrorPlanes();
+  if (!planes.length) { // según la vista: espejo por el centro de la vista, eje horizontal de pantalla
+    const n = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+    planes = [{ n: n.toArray(), c: n.dot(controls.target) }];
+  }
+  const copies = selData().flatMap((d) => mirrorAll(d, planes, uid));
   run(addMany(copies));
   selectOnly(copies);
 };
@@ -380,38 +583,73 @@ $('#selLayer').onclick = () => {
 $('#selDel').onclick = () => { const list = selData(); selected.clear(); run(removeMany(list)); };
 $('#selNone').onclick = () => { selected.clear(); refreshSelection(); };
 
-// ---------- Entrada ----------
+// ---------- Proyección a la superficie activa ----------
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-function castFrom(e) {
+function castXY(x, y) {
   const r = canvas.getBoundingClientRect();
-  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+  camera.updateMatrixWorld(); // la cámara puede haberse movido sin render intermedio
   raycaster.setFromCamera(ndc, camera);
   return raycaster;
 }
 let edgeWarned = 0;
-function planePoint(e) {
-  const ray = castFrom(e).ray;
-  if (Math.abs(ray.direction.dot(frame.n)) < 0.08) { // plano casi de canto
-    if (performance.now() - edgeWarned > 2500) { edgeWarned = performance.now(); toast('El plano está de canto: gira la vista o cambia de plano'); }
-    return null;
+/** Punto de la guía activa (plano o superficie) bajo (x,y): {p, n} o null. */
+function surfaceXY(x, y, warn = true) {
+  const ray = castXY(x, y).ray;
+  const go = activeGuideObj();
+  if (!go) {
+    if (Math.abs(ray.direction.dot(frame.n)) < 0.08) {
+      if (warn && performance.now() - edgeWarned > 2500) { edgeWarned = performance.now(); toast('El plano está de canto: gira la vista o cambia de plano'); }
+      return null;
+    }
+    const p = ray.intersectPlane(workPlane, new THREE.Vector3());
+    return p ? { p, n: frame.n.clone() } : null;
   }
-  const p = new THREE.Vector3();
-  return ray.intersectPlane(workPlane, p) ? p : null;
+  if (!guideById(state.activeGuide).visible) return null;
+  go.holder.updateMatrixWorld(true);
+  const hit = raycaster.intersectObject(go.mesh, false)[0];
+  if (!hit) return null;
+  return { p: hit.point, n: hit.face.normal.clone().transformDirection(go.mesh.matrixWorld) };
 }
+const surface = (e, warn) => surfaceXY(e.clientX, e.clientY, warn);
+/** Proyecta muestras de pantalla a la superficie (descarta las que no caen). */
+const projectScreen = (scr) => scr.map(([x, y]) => surfaceXY(x, y, false)).filter(Boolean);
+
 function pickStroke(e, onlyEditable) {
   const objs = [];
   for (const { data, mesh } of strokes.values()) if (onlyEditable ? editable(data.layer) : layerById(data.layer)?.visible) objs.push(mesh);
-  const hit = castFrom(e).intersectObjects(objs, false)[0];
+  const hit = castXY(e.clientX, e.clientY).intersectObjects(objs, false)[0];
   return hit ? { id: hit.object.userData.id, point: hit.point } : null;
 }
 function toScreen(p, out, r) {
   out.set(p[0], p[1], p[2]).project(camera);
   return { x: r.left + ((out.x + 1) / 2) * r.width, y: r.top + ((1 - out.y) / 2) * r.height, behind: out.z > 1 };
 }
-function snapCands() { // extremos de trazos (y todos los vértices de formas) en pantalla; caché por cámara/documento
+/** Trazos editables con algún punto a ≤ rad px de (x,y): [{data, mask}]. */
+function strokesNear(x, y, rad) {
+  const out = [], tmp = new THREE.Vector3(), r = canvas.getBoundingClientRect();
+  camera.updateMatrixWorld();
+  for (const { data, mesh } of strokes.values()) {
+    if (!editable(data.layer)) continue;
+    const bs = mesh.geometry.boundingSphere;
+    const c = toScreen(bs.center.toArray(), tmp, r);
+    if (!c.behind && Math.hypot(c.x - x, c.y - y) > rad + bs.radius / worldPerPixel(bs.center) + 2) continue;
+    let any = false;
+    const mask = data.pts.map((p) => {
+      const s = toScreen(p, tmp, r);
+      const hit = !s.behind && Math.hypot(s.x - x, s.y - y) <= rad;
+      any ||= hit;
+      return hit;
+    });
+    if (any) out.push({ data, mask });
+  }
+  return out;
+}
+function snapCands() {
   if (snapCache) return snapCache;
   const out = [], tmp = new THREE.Vector3(), r = canvas.getBoundingClientRect();
+  camera.updateMatrixWorld();
   for (const { data } of strokes.values()) {
     if (!layerById(data.layer)?.visible) continue;
     const pts = data.pts.length <= 64 ? data.pts : [data.pts[0], data.pts.at(-1)];
@@ -419,15 +657,15 @@ function snapCands() { // extremos de trazos (y todos los vértices de formas) e
   }
   return (snapCache = out);
 }
-/** Punto para formas: imán a trazos → imán a rejilla → plano. Devuelve {p, snapped}. */
+/** Punto para formas en el plano: imán a trazos → imán a rejilla → plano. */
 function shapePoint(e) {
   if (state.snapPts) {
     const hit = nearest2D(snapCands(), e.clientX, e.clientY, 18);
-    if (hit) return { p: new THREE.Vector3(...hit), snapped: true };
+    if (hit) return { p: new THREE.Vector3(...hit), n: frame.n.clone(), snapped: true };
   }
-  const p = planePoint(e);
-  if (!p) return null;
-  return { p: state.snapGrid ? snapToGrid(p) : p, snapped: false };
+  const s = surface(e);
+  if (!s) return null;
+  return { ...s, p: state.snapGrid ? snapToGrid(s.p) : s.p, snapped: false };
 }
 const PRESSURE = {
   pen: (p) => 0.15 + 0.85 * Math.pow(p, 0.8), glow: (p) => 0.15 + 0.85 * Math.pow(p, 0.8),
@@ -436,7 +674,7 @@ const PRESSURE = {
 const pressureOf = (e, tool) => (e.pointerType === 'pen' ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : 0.6));
 const sizeOf = (tool) => state.size[tool] ?? 2;
 function wantsInput(e) {
-  if (e.pointerType === 'pen') { state.penSeen = true; return true; }
+  if (e.pointerType === 'pen') return true;
   if (e.pointerType === 'mouse') return e.button === 0;
   return state.fingerDraw;
 }
@@ -446,40 +684,58 @@ function strokeKind(tool) {
   return 'pen';
 }
 const colorKey = () => (state.tool === 'shape' && state.shapeFill && state.shape !== 'line' ? 'fill' : state.tool in state.color ? state.tool : null);
+const passThrough = () => state.tool === 'select' || (state.tool === 'guide' && state.guideMode === 'move');
 
-// Captura en el contenedor: lo que dibuja nunca llega a OrbitControls/TransformControls (escuchan en el canvas).
+// ---------- Entrada de lápiz ----------
 stage.addEventListener('pointerdown', (e) => {
   closePanels();
   if ((live || erasing) && e.pointerType === 'touch') { e.stopPropagation(); return; } // palma
-  if (!wantsInput(e) || state.tool === 'select') return; // selección: se gestiona en burbuja, tras el gizmo
+  if (!wantsInput(e) || (passThrough() && !state.eyedrop)) return; // selección/gizmo: en burbuja
   e.stopPropagation();
   e.preventDefault();
   try { stage.setPointerCapture(e.pointerId); } catch { /* puntero ya liberado */ }
   hoverDot.visible = false;
-  if (state.tool === 'erase') { erasing = e.pointerId; eraseAt(e); return; }
-  if (state.tool === 'anchor') { anchorAt(e); return; }
-  if (!editable(state.activeLayer)) { toast('La capa activa está oculta o bloqueada'); return; }
+  if (state.eyedrop) { eyedropAt(e); return; }
   const tool = state.tool;
-  const sp = tool === 'shape' ? shapePoint(e) : null;
-  const p = tool === 'shape' ? sp?.p : planePoint(e);
-  if (!p) return;
-  const wpp = worldPerPixel(p);
+  if (tool === 'erase') { erasing = { id: e.pointerId, before: new Map(), created: new Set() }; eraseAt(e); return; }
+  if (tool === 'anchor') { anchorAt(e); return; }
+  if (tool === 'guide') { startGuideGesture(e); return; }
+  if (!editable(state.activeLayer)) { toast('La capa activa está oculta o bloqueada'); return; }
+  const sp = tool === 'shape' && !activeGuideObj() ? shapePoint(e) : null;
+  const s = sp || surface(e);
+  if (!s) { if (activeGuideObj()) toast('Dibuja sobre la guía activa'); return; }
+  const wpp = worldPerPixel(s.p);
   const r0 = (sizeOf(tool) / 2) * wpp * pressureOf(e, tool);
-  const a = p.toArray();
+  const a = s.p.toArray(), ck = colorKey();
   live = {
-    pointerId: e.pointerId, tool, step: wpp * 1.5, last: a, start: a, end: a, r0, dirty: true, mesh: null,
-    data: { id: uid(), kind: tool === 'glow' ? 'glow' : 'pen', color: state.color[colorKey()], layer: state.activeLayer, n: frame.n.toArray(), pts: [a], r: [r0] },
+    pointerId: e.pointerId, tool, step: wpp * 1.5, last: a, start: a, end: a, r0, rsum: r0, dirty: true, mesh: null,
+    scr: [[e.clientX, e.clientY]], scr0: [e.clientX, e.clientY], mode: null, holdAt: [e.clientX, e.clientY],
+    data: { id: uid(), kind: tool === 'glow' ? 'glow' : 'pen', color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
+  armHold();
   showSnap(sp);
 }, { capture: true });
+function startGuideGesture(e) {
+  const bend = state.guideMode === 'bend';
+  const g = guideById(state.activeGuide);
+  if (bend && !g) { toast('Activa una guía dibujada para doblarla'); return; }
+  if (bend && g.patches.length > 1) { toast('Las primitivas de varias caras no se doblan'); return; }
+  const anchor = bend ? new THREE.Vector3(...startEdge(guidePatchesWorld(g)[0])[0]) : controls.target.clone();
+  const plane = viewPlaneThrough(anchor);
+  const p = castXY(e.clientX, e.clientY).ray.intersectPlane(plane, new THREE.Vector3());
+  if (!p) return;
+  const wpp = worldPerPixel(p);
+  live = { pointerId: e.pointerId, tool: 'guide', guide: true, plane, scr: [[e.clientX, e.clientY]], dirty: true, mesh: null, step: wpp * 2,
+    data: { id: 'live', kind: 'pen', color: '#9fb4ff', layer: state.activeLayer, n: plane.normal.toArray(), pts: [p.toArray()], r: [2.5 * wpp] } };
+}
 
-stage.addEventListener('pointerdown', (e) => { // selección por toque o recuadro
-  if (state.tool !== 'select' || !wantsInput(e) || tc.dragging) return;
-  marquee = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY };
+stage.addEventListener('pointerdown', (e) => { // selección con lápiz (tras el gizmo)
+  if (state.tool !== 'select' || !wantsInput(e) || tc.dragging || state.eyedrop) return;
+  selGesture = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false };
 });
 stage.addEventListener('pointermove', (e) => {
-  if (marquee && marquee.id === e.pointerId) { updateMarquee(e); return; }
-  if (erasing === e.pointerId) { eraseAt(e); return; }
+  if (selGesture && selGesture.id === e.pointerId) { paintSelect(e); return; }
+  if (erasing && erasing.id === e.pointerId) { eraseAt(e); return; }
   if (live && e.pointerId === live.pointerId) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of evs.length ? evs : [e]) extend(ev);
@@ -488,89 +744,194 @@ stage.addEventListener('pointermove', (e) => {
   if (e.pointerType !== 'touch' && !e.buttons && DRAW_TOOLS.has(state.tool)) hover(e);
 });
 const finish = (e, cancel) => {
-  if (marquee && marquee.id === e.pointerId) { endMarquee(e, cancel); return; }
-  if (erasing === e.pointerId) erasing = null;
+  if (selGesture && selGesture.id === e.pointerId) { endSelect(e, cancel); return; }
+  if (erasing && erasing.id === e.pointerId) { endErase(cancel); return; }
   if (!live || e.pointerId !== live.pointerId) return;
   const l = live;
   live = null;
+  clearTimeout(holdTimer);
   showSnap(null);
   if (l.mesh) { l.mesh.parent.remove(l.mesh); l.mesh.geometry.dispose(); }
-  if (!cancel) commitLive(l);
+  if (!cancel) {
+    if (l.guide) (state.guideMode === 'bend' ? finishGuideBend : finishGuideDraw)(l);
+    else commitLive(l);
+  }
   requestRender();
 };
 stage.addEventListener('pointerup', (e) => finish(e, false));
 stage.addEventListener('pointercancel', (e) => finish(e, true));
 stage.addEventListener('pointerleave', () => { if (hoverDot.visible) { hoverDot.visible = false; requestRender(); } });
 
-function shapePts(tool, a, b, n) {
-  if (state.shape === 'rect') return rectPoints(a, b, n);
-  if (state.shape === 'ellipse') return ellipsePoints(a, b, n);
-  return [a, b];
+// Mantener quieto (asistente): endereza la línea o, al empezar, crea un círculo
+let holdTimer = 0;
+function armHold() {
+  clearTimeout(holdTimer);
+  if (!state.assist || !live || live.guide || live.tool === 'shape' || live.tool === 'fill' || live.mode) return;
+  holdTimer = setTimeout(() => {
+    if (!live || live.mode) return;
+    const [x, y] = live.scr.at(-1);
+    live.mode = Math.hypot(x - live.scr0[0], y - live.scr0[1]) < 10 ? 'circle' : 'line';
+    toast(live.mode === 'circle' ? 'Círculo: arrastra para el radio' : 'Recta: mueve el extremo');
+    assistUpdate(x, y);
+  }, 450);
+}
+function assistUpdate(x, y) {
+  const l = live, [x0, y0] = l.scr0;
+  const scr = l.mode === 'circle' ? circle2D([x0, y0], Math.max(4, Math.hypot(x - x0, y - y0)), 64) : resample([[x0, y0], [x, y]], 24);
+  const hits = projectScreen(scr);
+  if (hits.length < 2) return;
+  l.data.pts = hits.map((h) => h.p.toArray());
+  l.data.r = l.data.pts.map(() => l.r0);
+  l.dirty = true;
 }
 function extend(e) {
   const d = live.data;
-  if (live.tool === 'shape') {
+  live.scr.push([e.clientX, e.clientY]);
+  if (live.guide) {
+    const p = castXY(e.clientX, e.clientY).ray.intersectPlane(live.plane, new THREE.Vector3());
+    if (p && dist(p.toArray(), d.pts.at(-1)) >= live.step) { d.pts.push(p.toArray()); d.r.push(d.r[0]); live.dirty = true; }
+    return;
+  }
+  if (Math.hypot(e.clientX - live.holdAt[0], e.clientY - live.holdAt[1]) > 6) { live.holdAt = [e.clientX, e.clientY]; armHold(); }
+  if (live.mode) { assistUpdate(e.clientX, e.clientY); return; }
+  if (live.tool === 'shape') { extendShape(e); return; }
+  const s = surface(e);
+  if (!s) return;
+  live.end = s.p.toArray();
+  const alpha = 1 - 0.92 * state.stab;
+  live.last = live.last.map((x, k) => x + (live.end[k] - x) * alpha);
+  if (dist(live.last, d.pts.at(-1)) < live.step) return;
+  d.pts.push(live.last);
+  const r = (sizeOf(live.tool) / 2) * worldPerPixel(s.p) * pressureOf(e, live.tool);
+  d.r.push(r);
+  live.rsum += r;
+  live.dirty = true;
+}
+function extendShape(e) {
+  const d = live.data;
+  if (!activeGuideObj()) {
     const sp = shapePoint(e);
     if (!sp) return;
     showSnap(sp);
     live.end = sp.p.toArray();
-    d.pts = shapePts(live.tool, live.start, live.end, d.n);
-    d.r = d.pts.map(() => live.r0);
-    live.dirty = true;
-    return;
+    d.pts = state.shape === 'rect' ? rectPoints(live.start, live.end, d.n) : state.shape === 'ellipse' ? ellipsePoints(live.start, live.end, d.n) : [live.start, live.end];
+  } else { // sobre superficie curva: forma en pantalla proyectada
+    const [x0, y0] = live.scr0, x1 = e.clientX, y1 = e.clientY;
+    const scr = state.shape === 'rect' ? resample([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], 64)
+      : state.shape === 'ellipse' ? circle2D([0, 0], 1, 64).map(([cx, cy]) => [(x0 + x1) / 2 + (cx * (x1 - x0)) / 2, (y0 + y1) / 2 + (cy * (y1 - y0)) / 2])
+        : resample([[x0, y0], [x1, y1]], 32);
+    const hits = projectScreen(scr);
+    if (hits.length < 2) return;
+    d.pts = hits.map((h) => h.p.toArray());
+    live.end = d.pts[state.shape === 'line' ? d.pts.length - 1 : d.pts.length >> 1]; // rect/elipse cierran en el inicio: usar el punto opuesto
   }
-  const p = planePoint(e);
-  if (!p) return;
-  live.end = p.toArray();
-  live.last = smooth(live.last, live.end, 0.45);
-  if (dist(live.last, d.pts.at(-1)) < live.step) return;
-  d.pts.push(live.last);
-  d.r.push((sizeOf(live.tool) / 2) * worldPerPixel(p) * pressureOf(e, live.tool));
+  d.r = d.pts.map(() => live.r0);
   live.dirty = true;
 }
 function commitLive(l) {
   const d = l.data;
-  if (l.tool !== 'shape' && dist(l.end, d.pts.at(-1)) > 1e-6) { d.pts.push(l.end); d.r.push(d.r.at(-1)); }
-  if (l.tool === 'shape' && dist(l.start, l.end) < l.step) return; // toque sin arrastre
+  if (l.tool !== 'shape' && !l.mode && dist(l.end, d.pts.at(-1)) > 1e-6) { d.pts.push(l.end); d.r.push(d.r.at(-1)); }
+  if (l.tool === 'shape' && dist(l.start, l.end) < l.step) return;
+  if (state.assist && !l.mode && l.tool !== 'shape' && l.tool !== 'fill') { // corrección automática al soltar
+    const rcg = recognize(l.scr);
+    const rAvg = l.rsum / d.r.length;
+    const scr = rcg.type === 'line' ? resample([rcg.a, rcg.b], 24) : rcg.type === 'circle' ? circle2D(rcg.c, rcg.r, 64) : smoothScreen(l.scr, 6, 8, 300);
+    const hits = scr ? projectScreen(scr) : [];
+    if (hits.length >= 2) { d.pts = hits.map((h) => h.p.toArray()); d.r = d.pts.map(() => rAvg); }
+  }
   d.kind = strokeKind(l.tool);
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
     if (dist(d.pts[0], d.pts.at(-1)) < 1e-9) d.pts = d.pts.slice(0, -1);
     if (!fillIndices(d)) { toast('Relleno demasiado pequeño o inválido'); return; }
   } else if (l.tool === 'ink') d.r = taper(d.r);
-  const list = [d];
-  if (state.sym) list.push(mirrorStroke(d, frame.u.toArray(), frame.u.dot(state.plane.pivot), uid()));
-  run(addMany(list));
+  run(addMany([d, ...mirrorAll(d, mirrorPlanes(), uid)]));
 }
 function refreshLive() {
   live.dirty = false;
   const g = geometry(live.data);
   if (live.mesh) { live.mesh.geometry.dispose(); live.mesh.geometry = g; }
-  else { live.mesh = new THREE.Mesh(g, material(live.data.kind, live.data.color)); strokeRoot.add(live.mesh); }
+  else { live.mesh = new THREE.Mesh(g, matFor(live.data)); strokeRoot.add(live.mesh); }
   requestRender();
 }
+
+// Borrador: parcial (quita puntos y parte el trazo) o aspirar (trazo entero). Un comando por gesto.
 function eraseAt(e) {
-  const hit = pickStroke(e, true);
-  if (hit) run(removeMany([strokes.get(hit.id).data]));
+  const E = erasing, whole = state.eraseMode === 'whole';
+  const hits = strokesNear(e.clientX, e.clientY, state.size.erase);
+  const rayHit = pickStroke(e, true);
+  if (rayHit && !hits.some((h) => h.data.id === rayHit.id)) hits.push({ data: strokes.get(rayHit.id).data, mask: null });
+  for (const { data, mask } of hits) {
+    if (!E.created.has(data.id)) E.before.set(data.id, data);
+    E.created.delete(data.id);
+    removeStroke(data.id);
+    if (whole || FILL_KINDS.has(data.kind) || !mask) continue;
+    for (const piece of splitStroke(data, mask, uid)) { addStroke(piece); E.created.add(piece.id); }
+  }
+  if (hits.length) requestRender();
+}
+function endErase(cancel) {
+  const E = erasing;
+  erasing = null;
+  const after = [...E.created].map((id) => strokes.get(id).data);
+  const before = [...E.before.values()];
+  after.forEach((d) => removeStroke(d.id)); // revierte y lo aplica como un solo comando
+  before.forEach(addStroke);
+  if (!cancel && before.length) run(replaceCmd(before, after));
+  else requestRender();
+}
+
+// Selección pintando con el lápiz
+function paintSelect(e) {
+  const g = selGesture;
+  if (!g.moved && Math.hypot(e.clientX - g.x0, e.clientY - g.y0) < 6) return;
+  g.moved = true;
+  let n = 0;
+  for (const { data } of strokesNear(e.clientX, e.clientY, 12)) {
+    if (state.selMode === 'add' && !selected.has(data.id)) { selected.add(data.id); n++; }
+    if (state.selMode === 'remove' && selected.has(data.id)) { selected.delete(data.id); n++; }
+  }
+  if (n) refreshSelection();
+}
+function endSelect(e, cancel) {
+  const g = selGesture;
+  selGesture = null;
+  if (cancel || g.moved) return;
+  const id = pickStroke(e, true)?.id || strokesNear(e.clientX, e.clientY, 10)[0]?.data.id;
+  if (!id) { if (state.selMode === 'add') selected.clear(); }
+  else if (state.selMode === 'remove' || selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  refreshSelection();
+}
+function eyedropAt(e) {
+  state.eyedrop = false;
+  $('#eyedrop').classList.remove('on');
+  const hit = pickStroke(e, false);
+  if (!hit) { toast('No hay trazo ahí'); return; }
+  const d = strokes.get(hit.id).data;
+  const k = colorKey();
+  if (k) { state.color[k] = d.color; state.opacity[k] = d.o ?? 1; }
+  updateSwatch();
+  toast(`Color ${d.color} tomado`);
 }
 function anchorAt(e) {
   const hit = pickStroke(e, false);
   if (!hit) { toast('Toca un trazo para anclar el plano'); return; }
   state.plane.pivot.copy(hit.point);
-  updatePlane();
+  usePlane();
   toast('Plano anclado al trazo');
 }
-function orientDot(dot, p, px) {
-  dot.position.copy(p);
-  dot.quaternion.copy(camera.quaternion);
-  dot.scale.setScalar(px * worldPerPixel(p));
+function orientDot(dotObj, p, px) {
+  dotObj.position.copy(p);
+  dotObj.quaternion.copy(camera.quaternion);
+  dotObj.scale.setScalar(px * worldPerPixel(p));
 }
 function hover(e) {
-  const sp = state.tool === 'shape' ? shapePoint(e) : null;
-  const p = sp ? sp.p : planePoint(e);
+  const sp = state.tool === 'shape' && !activeGuideObj() ? shapePoint(e) : null;
+  const s = sp || surface(e, false);
   showSnap(sp);
-  hoverDot.visible = !!p && !sp?.snapped;
-  if (p) orientDot(hoverDot, p, Math.max(sizeOf(state.tool) / 2, 3));
+  hoverDot.visible = !!s && !sp?.snapped;
+  if (s) orientDot(hoverDot, s.p, Math.max(sizeOf(state.tool) / 2, 3));
   requestRender();
 }
 function showSnap(sp) {
@@ -579,58 +940,64 @@ function showSnap(sp) {
   requestRender();
 }
 
-// Recuadro de selección
-function updateMarquee(e) {
-  Object.assign(marquee, { x: e.clientX, y: e.clientY });
-  const el = $('#marquee');
-  const w = Math.abs(marquee.x - marquee.x0), h = Math.abs(marquee.y - marquee.y0);
-  el.hidden = w < 6 && h < 6;
-  Object.assign(el.style, { left: `${Math.min(marquee.x, marquee.x0)}px`, top: `${Math.min(marquee.y, marquee.y0)}px`, width: `${w}px`, height: `${h}px` });
-}
-function endMarquee(e, cancel) {
-  const m = marquee;
-  marquee = null;
-  $('#marquee').hidden = true;
-  if (cancel) return;
-  const x0 = Math.min(m.x, m.x0), x1 = Math.max(m.x, m.x0), y0 = Math.min(m.y, m.y0), y1 = Math.max(m.y, m.y0);
-  if (x1 - x0 < 6 && y1 - y0 < 6) { // toque: alterna el trazo; en vacío, deselecciona
-    const hit = pickStroke(e, true);
-    if (!hit) selected.clear();
-    else if (selected.has(hit.id)) selected.delete(hit.id);
-    else selected.add(hit.id);
-  } else {
-    const tmp = new THREE.Vector3(), r = canvas.getBoundingClientRect();
-    for (const { data } of strokes.values()) {
-      if (!editable(data.layer)) continue;
-      const step = Math.max(1, Math.floor(data.pts.length / 32));
-      for (let i = 0; i < data.pts.length; i += step) {
-        const s = toScreen(data.pts[i], tmp, r);
-        if (!s.behind && s.x >= x0 && s.x <= x1 && s.y >= y0 && s.y <= y1) { selected.add(data.id); break; }
-      }
-    }
-  }
-  refreshSelection();
-}
-
-// Toque con 2 dedos = deshacer, 3 dedos = rehacer
+// ---------- Gestos táctiles ----------
+// 2 dedos toque = deshacer · 3 dedos toque = rehacer · 3 dedos doble toque = ortográfica · 3 dedos vertical = FOV
+// 1 dedo doble toque = vista exacta más cercana · 1 dedo mantener = fijar centro de giro
 const taps = new Map();
-let tapT0 = 0, tapMax = 0, tapMoved = false;
+let tapT0 = 0, tapMax = 0, tapMoved = false, last1 = { t: 0, x: 0, y: 0 }, pending3 = 0, last3 = 0, fovY = null, holdOrbit = 0;
+const avgY = () => [...taps.values()].reduce((s, p) => s + p[3], 0) / taps.size;
 stage.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'touch') return;
   if (!taps.size) { tapT0 = performance.now(); tapMax = 0; tapMoved = false; }
-  taps.set(e.pointerId, [e.clientX, e.clientY]);
+  taps.set(e.pointerId, [e.clientX, e.clientY, e.clientX, e.clientY]); // inicio x,y · actual x,y
   tapMax = Math.max(tapMax, taps.size);
+  clearTimeout(holdOrbit);
+  if (taps.size === 1) holdOrbit = setTimeout(() => { if (!tapMoved && taps.size === 1) orbitAt(e.clientX, e.clientY); }, 550);
+  fovY = taps.size === 3 ? avgY() : null;
 });
 stage.addEventListener('pointermove', (e) => {
   const t = taps.get(e.pointerId);
-  if (t && Math.hypot(e.clientX - t[0], e.clientY - t[1]) > 12) tapMoved = true;
+  if (!t) return;
+  t[2] = e.clientX; t[3] = e.clientY;
+  if (Math.hypot(e.clientX - t[0], e.clientY - t[1]) > 10) { tapMoved = true; clearTimeout(holdOrbit); }
+  if (taps.size === 3 && fovY !== null && !state.ortho) {
+    const y = avgY();
+    setFov(persp.fov * Math.exp((y - fovY) * 0.004));
+    fovY = y;
+  }
 });
 stage.addEventListener('pointerup', (e) => {
-  if (!taps.delete(e.pointerId) || taps.size) return;
-  if (tapMoved || performance.now() - tapT0 > 300) return;
-  if (tapMax === 2) undo(); else if (tapMax === 3) redo();
+  if (!taps.delete(e.pointerId)) return;
+  clearTimeout(holdOrbit);
+  if (taps.size) { fovY = null; return; }
+  const now = performance.now();
+  if (tapMoved || now - tapT0 > 300) return;
+  if (tapMax === 1) {
+    if (now - last1.t < 330 && Math.hypot(e.clientX - last1.x, e.clientY - last1.y) < 40) { last1.t = 0; snapNearestView(); }
+    else last1 = { t: now, x: e.clientX, y: e.clientY };
+  } else if (tapMax === 2) undo();
+  else if (tapMax === 3) {
+    if (now - last3 < 350) { clearTimeout(pending3); last3 = 0; setOrtho(!state.ortho); toast(state.ortho ? 'Ortográfica' : 'Perspectiva'); }
+    else { last3 = now; pending3 = setTimeout(redo, 350); }
+  }
 });
-stage.addEventListener('pointercancel', (e) => { taps.delete(e.pointerId); tapMoved = true; });
+stage.addEventListener('pointercancel', (e) => { taps.delete(e.pointerId); tapMoved = true; clearTimeout(holdOrbit); });
+function snapNearestView() {
+  const d = camera.position.clone().sub(controls.target);
+  const ax = ['x', 'y', 'z'].reduce((a, b) => (Math.abs(d[b]) > Math.abs(d[a]) ? b : a));
+  const dir = [0, 0, 0];
+  dir[{ x: 0, y: 1, z: 2 }[ax]] = Math.sign(d[ax]) || 1;
+  if (ax === 'y') dir[2] = 0.0001;
+  view(dir, { x: 'side', y: 'floor', z: 'front' }[ax]);
+}
+function orbitAt(x, y) {
+  const objs = [...strokes.values()].filter((s) => layerById(s.data.layer)?.visible).map((s) => s.mesh);
+  if ($('#grid').checked) for (const g of guides) if (g.visible) objs.push(guideObjs.get(g.id).mesh);
+  const hit = castXY(x, y).intersectObjects(objs, false)[0];
+  if (!hit) { toast('Mantén el dedo sobre un trazo o guía para fijar el centro de giro'); return; }
+  tween = { from: controls.target.clone(), to: hit.point.clone(), t0: null };
+  toast('Centro de giro fijado');
+}
 
 addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
@@ -648,7 +1015,7 @@ function view(dir, key) {
   const d = state.ortho ? 20 : camera.position.distanceTo(t);
   camera.position.copy(t).addScaledVector(new THREE.Vector3(...dir).normalize(), d);
   controls.update();
-  if (key) Object.assign(state.plane, { key, yaw: 0, tilt: 0 }), updatePlane();
+  if (key && state.activeGuide === 'plane') { Object.assign(state.plane, { key, yaw: 0, tilt: 0 }); updatePlane(); }
 }
 $('#viewFront').onclick = () => view([0, 0, 1], 'front');
 $('#viewSide').onclick = () => view([1, 0, 0], 'side');
@@ -657,7 +1024,7 @@ $('#view3d').onclick = () => view([1, 0.6, 1.4]);
 $('#ortho').onclick = () => setOrtho(!state.ortho);
 
 // ---------- UI ----------
-const PANELS = ['planePanel', 'colorPanel', 'layersPanel', 'menu'];
+const PANELS = ['planePanel', 'brushPanel', 'layersPanel', 'menu', 'mirrorPanel'];
 function closePanels(except) { PANELS.forEach((id) => { if (id !== except) $('#' + id).hidden = true; }); }
 $$('[data-panel]').forEach((b) => (b.onclick = () => { const p = $('#' + b.dataset.panel); closePanels(b.dataset.panel); p.hidden = !p.hidden; }));
 
@@ -666,59 +1033,109 @@ function selectTool(t) {
   $$('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
   $('#size').disabled = !(t in state.size);
   if (t in state.size) $('#size').value = state.size[t];
-  updateSwatch();
-  $('#subbar').hidden = !(t === 'shape' || t === 'fill');
-  $('.shapeOnly').hidden = t !== 'shape';
-  $('#fillGlow').hidden = !(t === 'fill' || (t === 'shape' && state.shapeFill));
-  if (t !== 'select') marquee = null;
+  const tags = new Set([t]);
+  if (t === 'shape' && state.shapeFill) tags.add('shapefill');
+  $$('#subbar .sub').forEach((el) => { el.hidden = !el.dataset.for.split(' ').some((x) => tags.has(x)); });
+  $('#subbar').hidden = !['shape', 'fill', 'erase', 'guide'].includes(t);
   hoverDot.visible = snapDot.visible = false;
   refreshSelection();
 }
 function updateSwatch() {
   const k = colorKey();
-  const c = k ? state.color[k] : (selected.size ? '#4da3ff' : '#555560');
+  const first = selected.size ? selData()[0] : null;
+  const c = k ? state.color[k] : first ? first.color : '#555560';
+  const o = k ? state.opacity[k] : first ? first.o ?? 1 : 1;
   $('#swatch').style.background = c;
-  $('#color').value = k ? state.color[k] : '#ffffff';
-  $$('#swatches button').forEach((b) => b.classList.toggle('on', !!k && b.dataset.c === state.color[k]));
+  $('#swatch').style.opacity = 0.3 + 0.7 * o;
+  $('#color').value = c;
+  $('#opacity').value = o;
+  $('#opacityOut').value = `${Math.round(o * 100)}%`;
+  $$('#swatches button').forEach((b) => b.classList.toggle('on', b.dataset.c === c));
 }
-function pickColor(c) {
+function applyBrush(patch) { // color/opacidad a la herramienta actual, o a la selección
   const k = colorKey();
-  if (k) state.color[k] = c;
-  else if (state.tool === 'select' && selected.size) { // recolorear selección
+  if (k) {
+    if (patch.color) state.color[k] = patch.color;
+    if (patch.o) state.opacity[k] = patch.o;
+  } else if (state.tool === 'select' && selected.size) {
     const before = selData();
-    run(replaceCmd(before, before.map((d) => ({ ...d, color: c }))));
+    run(replaceCmd(before, before.map((d) => ({ ...d, ...patch }))));
   }
   updateSwatch();
 }
 const PALETTE = ['#ffffff', '#cfcfd6', '#8d8d99', '#ffb347', '#ffd98a', '#ff6b4a', '#ff9ec7', '#4da3ff', '#7be0a0', '#c58cff'];
 $('#swatches').innerHTML = PALETTE.map((c) => `<button data-c="${c}" style="background:${c}" title="${c}"></button>`).join('');
-$('#swatches').onclick = (e) => { const c = e.target.dataset.c; if (c) pickColor(c); };
-$('#color').oninput = (e) => pickColor(e.target.value);
+$('#swatches').onclick = (e) => { const c = e.target.dataset.c; if (c) applyBrush({ color: c }); };
+$('#color').onchange = (e) => applyBrush({ color: e.target.value });
+$('#opacity').onchange = (e) => applyBrush({ o: +e.target.value });
+$('#opacity').oninput = (e) => { $('#opacityOut').value = `${Math.round(e.target.value * 100)}%`; };
+$('#stab').oninput = (e) => { state.stab = +e.target.value; $('#stabOut').value = `${Math.round(state.stab * 100)}%`; };
+$('#eyedrop').onclick = (e) => { state.eyedrop = !state.eyedrop; e.currentTarget.classList.toggle('on', state.eyedrop); if (state.eyedrop) { closePanels(); toast('Toca un trazo con el lápiz'); } };
 
 $$('#tools [data-tool]').forEach((b) => (b.onclick = () => selectTool(b.dataset.tool)));
-$$('#planes [data-plane]').forEach((b) => (b.onclick = () => { state.plane.key = b.dataset.plane; updatePlane(); }));
-$('#depth').oninput = (e) => { state.plane.pivot.addScaledVector(frame.n, +e.target.value - frame.n.dot(state.plane.pivot)); updatePlane(); };
-$('#yaw').oninput = (e) => { state.plane.yaw = +e.target.value; updatePlane(); };
-$('#tilt').oninput = (e) => { state.plane.tilt = +e.target.value; updatePlane(); };
+$$('#planes [data-plane]').forEach((b) => (b.onclick = () => usePlane(b.dataset.plane)));
+$('#depth').oninput = (e) => { state.plane.pivot.addScaledVector(frame.n, +e.target.value - frame.n.dot(state.plane.pivot)); usePlane(); };
+$('#yaw').oninput = (e) => { state.plane.yaw = +e.target.value; usePlane(); };
+$('#tilt').oninput = (e) => { state.plane.tilt = +e.target.value; usePlane(); };
 $('#alignView').onclick = () => {
   Object.assign(state.plane, { key: 'view', yaw: 0, tilt: 0 });
   state.plane.viewQ.copy(camera.quaternion);
   state.plane.pivot.copy(controls.target);
-  updatePlane();
+  usePlane();
 };
-$('#resetRot').onclick = () => { Object.assign(state.plane, { yaw: 0, tilt: 0 }); updatePlane(); };
+$('#resetRot').onclick = () => { Object.assign(state.plane, { yaw: 0, tilt: 0 }); usePlane(); };
 $('#snapPts').onchange = (e) => { state.snapPts = e.target.checked; };
 $('#snapGrid').onchange = (e) => { state.snapGrid = e.target.checked; };
-$('#sym').onclick = (e) => { state.sym = !state.sym; e.currentTarget.classList.toggle('on', state.sym); updatePlane(); };
+$('#assist').onclick = (e) => { state.assist = !state.assist; e.currentTarget.classList.toggle('on', state.assist); toast(state.assist ? 'Asistente de formas activado' : 'Asistente desactivado'); };
+$('#mirrorOn').onchange = (e) => { state.mirror.on = e.target.checked; syncMirror(); };
+$$('#mirrorPanel [data-axis]').forEach((b) => (b.onclick = () => { state.mirror[b.dataset.axis] = !state.mirror[b.dataset.axis]; state.mirror.on = true; syncMirror(); }));
+function syncMirror() {
+  $('#mirrorOn').checked = state.mirror.on;
+  $$('#mirrorPanel [data-axis]').forEach((b) => b.classList.toggle('on', state.mirror[b.dataset.axis]));
+  $('#mirrorBtn').classList.toggle('on', state.mirror.on && 'xyz'.split('').some((k) => state.mirror[k]));
+  updateHelpers();
+  saveViewSoon();
+}
 $('#size').oninput = (e) => { if (state.tool in state.size) state.size[state.tool] = +e.target.value; };
 $$('#subbar [data-shape]').forEach((b) => (b.onclick = () => setShape(b.dataset.shape)));
 function setShape(s) { state.shape = s; $$('#subbar [data-shape]').forEach((b) => b.classList.toggle('on', b.dataset.shape === s)); updateSwatch(); }
 $('#shapeFill').onclick = (e) => { state.shapeFill = !state.shapeFill; e.currentTarget.classList.toggle('on', state.shapeFill); selectTool(state.tool); };
 $('#fillGlow').onclick = (e) => { state.fillGlow = !state.fillGlow; e.currentTarget.classList.toggle('on', state.fillGlow); };
+$$('#subbar [data-erase]').forEach((b) => (b.onclick = () => setEraseMode(b.dataset.erase)));
+function setEraseMode(m) { state.eraseMode = m; $$('#subbar [data-erase]').forEach((b) => b.classList.toggle('on', b.dataset.erase === m)); }
+$$('#subbar [data-gmode]').forEach((b) => (b.onclick = () => setGuideMode(b.dataset.gmode, true)));
+function setGuideMode(m, hint) {
+  state.guideMode = m;
+  $$('#subbar [data-gmode]').forEach((b) => b.classList.toggle('on', b.dataset.gmode === m));
+  if (m === 'move') tc.setMode('translate');
+  if (hint) {
+    if (m === 'move' && !activeGuideObj()) toast('Primero crea o activa una guía');
+    else if (m === 'draw') toast('Dibuja una curva: la guía sale perpendicular a la vista');
+    else if (m === 'bend') toast('Dibuja el recorrido: la guía se dobla desde su borde naranja');
+  }
+  updateGizmo();
+}
+$$('#subbar [data-prim]').forEach((b) => (b.onclick = () => createPrimitive(b.dataset.prim)));
+$('#segs').oninput = (e) => { $('#segsOut').value = e.target.value; };
+$('#segs').onchange = (e) => {
+  state.segs = +e.target.value;
+  const g = guideById(state.activeGuide);
+  if (g?.prim) run(updateGuideCmd(g, guideShape(g), { ...guideShape(g), segs: state.segs, patches: primitivePatches(g.prim, state.segs) }));
+};
+$('#gOpacity').oninput = (e) => {
+  const g = guideById(state.activeGuide);
+  if (!g) return;
+  g.opacity = +e.target.value;
+  styleGuide(g);
+  requestRender();
+  saveDocSoon();
+};
+$('#usePlane').onclick = () => { usePlane(); toast('Dibujando en el plano'); };
+$('#delGuide').onclick = () => { const g = guideById(state.activeGuide); if (g) run(removeGuideCmd(g)); else toast('No hay guía activa'); };
 $('#undo').onclick = undo;
 $('#redo').onclick = redo;
 $('#bloom').onchange = (e) => { state.bloom = e.target.checked; requestRender(); };
-$('#grid').onchange = (e) => { workGrid.visible = floorGrid.visible = e.target.checked; updatePlane(); };
+$('#grid').onchange = () => updateHelpers();
 $('#fingerDraw').onchange = (e) => { state.fingerDraw = e.target.checked; };
 $('#clearAll').onclick = () => {
   const all = allData();
@@ -768,6 +1185,34 @@ $('#addLayer').onclick = () => {
   while (layers.some((l) => l.name === `Capa ${k}`)) k++;
   run(addLayerCmd({ id: uid(), name: `Capa ${k}`, visible: true, locked: false }, i));
 };
+// Guías
+function renderGuides() {
+  const row = (id, extra) => `<div class="layer guide-row${state.activeGuide === id ? ' active' : ''}" data-id="${id}">${extra}<button data-act="use" class="name"></button>${id === 'plane' ? '' : `<button data-act="ren" title="Renombrar">${icon('edit')}</button><button data-act="del" title="Eliminar guía">${icon('trash')}</button>`}</div>`;
+  $('#guideList').innerHTML = row('plane', `<button disabled>${icon('plane')}</button>`)
+    + guides.map((g) => row(g.id, `<button data-act="vis" class="${g.visible ? '' : 'off'}" title="Mostrar/ocultar">${icon('eye')}</button>`)).join('');
+  $$('#guideList .layer').forEach((r) => { r.querySelector('.name').textContent = r.dataset.id === 'plane' ? 'Plano de trabajo' : guideById(r.dataset.id).name; });
+  const g = guideById(state.activeGuide);
+  $('#gOpacity').value = g ? g.opacity : 0.25;
+  $('#gOpacity').disabled = !g;
+  $('#delGuide').disabled = !g;
+  if (g?.segs) { $('#segs').value = g.segs; $('#segsOut').value = g.segs; }
+}
+$('#guideList').onclick = (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const id = b.closest('.layer').dataset.id;
+  const g = guideById(id);
+  const act = b.dataset.act;
+  if (act === 'use') { state.activeGuide = id; if (g) g.visible = true; }
+  else if (act === 'vis') { g.visible = !g.visible; }
+  else if (act === 'ren') { const name = prompt('Nombre de la guía', g.name); if (name && name.trim()) run(renameCmd(g, g.name, name.trim().slice(0, 60))); return; }
+  else if (act === 'del') { run(removeGuideCmd(g)); return; }
+  updatePlane();
+  renderGuides();
+  updateGizmo();
+  saveDocSoon();
+  saveViewSoon();
+};
 
 let toastTimer;
 function toast(msg) {
@@ -785,16 +1230,16 @@ function download(href, name) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-const HELPERS = [workGrid, floorGrid, hoverDot, snapDot, symLine, tcHelper];
-function cleanView(on) { // oculta ayudas y resalte de selección para exportar
-  if (on) { cleanView.saved = HELPERS.map((o) => o.visible); HELPERS.forEach((o) => (o.visible = false)); for (const s of strokes.values()) s.mesh.material = material(s.data.kind, s.data.color); }
+const HELPERS = [workGrid, floorGrid, hoverDot, snapDot, tcHelper, guideRoot, ...Object.values(mirrorVis)];
+function cleanView(on) {
+  if (on) { cleanView.saved = HELPERS.map((o) => o.visible); HELPERS.forEach((o) => (o.visible = false)); for (const s of strokes.values()) s.mesh.material = matFor(s.data); }
   else { HELPERS.forEach((o, i) => (o.visible = cleanView.saved[i])); refreshSelection(); }
 }
 $('#exportPng').onclick = () => {
   closePanels();
   cleanView(true);
   draw();
-  const url = canvas.toDataURL('image/png'); // mismo tick que el render: el búfer sigue válido
+  const url = canvas.toDataURL('image/png');
   cleanView(false);
   download(url, `trazo3d-${stamp()}.png`);
 };
@@ -825,7 +1270,7 @@ function stepRecording(t) {
   if (k < 1) return;
   const r = rec;
   rec = null;
-  setTimeout(() => { // deja salir el último fotograma antes de cerrar
+  setTimeout(() => {
     r.recorder.stop();
     camera.position.copy(controls.target).add(r.from);
     controls.update();
@@ -835,7 +1280,7 @@ function stepRecording(t) {
 }
 $('#saveFile').onclick = () => {
   closePanels();
-  const url = URL.createObjectURL(new Blob([serialize(allData(), layers)], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([serialize(allData(), layers, guides)], { type: 'application/json' }));
   download(url, `trazo3d-${stamp()}.json`);
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 };
@@ -848,17 +1293,21 @@ $('#fileIn').onchange = async (e) => {
   try {
     const doc = deserialize(await f.text());
     loadDoc(doc);
-    toast(`${doc.strokes.length} trazos cargados` + (doc.dropped ? ` · ${doc.dropped} inválidos descartados` : '') + (doc.reassigned ? ` · ${doc.reassigned} sin capa reasignados` : ''));
+    toast(`${doc.strokes.length} trazos, ${doc.guides.length} guías` + (doc.dropped ? ` · ${doc.dropped} inválidos descartados` : '') + (doc.reassigned ? ` · ${doc.reassigned} sin capa reasignados` : ''));
   } catch (err) { toast('No se pudo abrir: ' + err.message); }
 };
-function loadDoc(doc) { // abrir documento: reemplaza todo y reinicia el historial
+function loadDoc(doc) {
   for (const id of [...strokes.keys()]) removeStroke(id);
   for (const g of layerGroups.values()) strokeRoot.remove(g);
   layerGroups.clear();
+  for (const id of [...guideObjs.keys()]) removeGuideObj(id);
   selected.clear();
   layers = doc.layers;
   layers.forEach((l) => groupFor(l.id));
   fixActive();
+  guides = doc.guides;
+  guides.forEach(addGuideObj);
+  if (!guideById(state.activeGuide)) state.activeGuide = 'plane';
   doc.strokes.forEach(addStroke);
   stack.clear();
   changed();
@@ -884,13 +1333,14 @@ async function kv(mode, key, value) {
 }
 const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 let restored = false;
-const saveDocSoon = debounce(() => { if (restored) kv('readwrite', 'doc', serialize(allData(), layers)).catch((e) => toast('Error al guardar: ' + e.message)); }, 600);
+const saveDocSoon = debounce(() => { if (restored) kv('readwrite', 'doc', serialize(allData(), layers, guides)).catch((e) => toast('Error al guardar: ' + e.message)); }, 600);
 const saveViewSoon = debounce(() => {
   if (!restored) return;
   const P = state.plane;
   kv('readwrite', 'view', {
-    cam: persp.position.toArray(), target: controls.target.toArray(), ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
-    plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer,
+    cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
+    plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
+    mirror: { ...state.mirror },
   }).catch(() => {});
 }, 800);
 
@@ -900,11 +1350,12 @@ async function restore() {
     if (text) {
       const doc = deserialize(text);
       loadDoc(doc);
-      if (doc.dropped) toast(`${doc.dropped} trazos dañados descartados`);
+      if (doc.dropped) toast(`${doc.dropped} elementos dañados descartados`);
     }
     const v = await kv('readonly', 'view');
     if (v) {
       persp.position.fromArray(v.cam);
+      if (v.fov) { persp.fov = clamp(+v.fov, 12, 100); persp.updateProjectionMatrix(); }
       controls.target.fromArray(v.target);
       controls.update();
       if (v.ortho) { setOrtho(true); ortho.position.fromArray(v.orthoCam); fitOrtho(v.orthoH); ortho.zoom = v.orthoZoom; ortho.updateProjectionMatrix(); controls.update(); }
@@ -915,17 +1366,24 @@ async function restore() {
         state.plane.viewQ.fromArray(P.viewQ);
       }
       if (layerById(v.activeLayer)) state.activeLayer = v.activeLayer;
+      if (guideById(v.activeGuide)) state.activeGuide = v.activeGuide;
+      if (v.mirror) Object.assign(state.mirror, v.mirror);
     }
   } catch (e) { toast('No se pudo cargar el dibujo guardado: ' + e.message); }
   restored = true;
+  syncMirror();
   updatePlane();
   renderLayers();
-  requestRender();
+  renderGuides();
+  updateGizmo();
 }
 
 layers.forEach((l) => groupFor(l.id));
 setShape('line');
 setTcMode('translate');
+setSelMode('add');
+setEraseMode('partial');
+setGuideMode('draw', false);
 $('#fillGlow').classList.toggle('on', state.fillGlow);
 updatePlane();
 selectTool('pen');

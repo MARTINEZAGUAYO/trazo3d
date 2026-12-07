@@ -131,3 +131,110 @@ test('deserialize: descarta inválidos, reasigna capa, migra v1', () => {
   assert.throws(() => deserialize('{"format":"otro"}'));
   assert.throws(() => deserialize(JSON.stringify({ format: 'trazo3d', version: 99 })));
 });
+
+// ---- v3 ----
+import { resample, chaikin, recognize, circle2D, splitStroke, mirrorAll, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh, patchPoint } from './core.js';
+
+test('buildTube: hélice 3D sin NaN y radio constante', () => {
+  const pts = Array.from({ length: 40 }, (_, i) => [Math.cos(i / 4), Math.sin(i / 4), i * 0.05]);
+  const { positions } = buildTube(pts, pts.map(() => 0.1), [0, 0, 1], 6);
+  assert.ok(positions.every(Number.isFinite));
+  for (let i = 0; i < 40; i++) for (let k = 0; k < 6; k++) {
+    const o = (i * 6 + k) * 3;
+    assert.ok(near(Math.hypot(positions[o] - pts[i][0], positions[o + 1] - pts[i][1], positions[o + 2] - pts[i][2]), 0.1, 1e-5));
+  }
+});
+
+test('resample: n puntos equiespaciados, extremos exactos; degenerado', () => {
+  const r = resample([[0, 0], [10, 0], [10, 10]], 5);
+  assert.equal(r.length, 5);
+  assert.deepEqual(r[0], [0, 0]);
+  assert.ok(nearV(r[4], [10, 10]));
+  assert.ok(nearV(r[2], [10, 0]));
+  assert.equal(resample([[1, 1, 1], [1, 1, 1]], 3).length, 3);
+  assert.throws(() => resample([], 3));
+});
+
+test('chaikin conserva extremos', () => {
+  const c = chaikin([[0, 0], [5, 5], [10, 0]], 2);
+  assert.deepEqual(c[0], [0, 0]);
+  assert.deepEqual(c.at(-1), [10, 0]);
+  assert.ok(c.length > 3);
+});
+
+test('recognize: línea, círculo y curva', () => {
+  const line = Array.from({ length: 20 }, (_, i) => [i * 10, i % 2]);
+  assert.equal(recognize(line).type, 'line');
+  const circ = circle2D([100, 100], 50, 40).map(([x, y], i) => [x + (i % 3) - 1, y]);
+  const rc = recognize(circ);
+  assert.equal(rc.type, 'circle');
+  assert.ok(near(rc.r, 50, 3));
+  const arc = Array.from({ length: 20 }, (_, i) => [i * 10, (i - 10) ** 2]);
+  assert.equal(recognize(arc).type, 'curve');
+  assert.equal(recognize([[0, 0]]).type, 'curve');
+});
+
+test('splitStroke: parte en piezas ≥2 puntos', () => {
+  let k = 0;
+  const d = { id: 'a', kind: 'pen', pts: [[0], [1], [2], [3], [4], [5], [6]].map(([x]) => [x, 0, 0]), r: [1, 1, 1, 1, 1, 1, 1] };
+  const out = splitStroke(d, [0, 0, 0, 1, 0, 1, 0].map(Boolean), () => 'n' + k++);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].pts.length, 3);
+  assert.equal(splitStroke(d, new Array(7).fill(true), () => 'x').length, 0);
+  assert.equal(splitStroke(d, new Array(7).fill(false), () => 'x')[0].pts.length, 7);
+});
+
+test('mirrorAll: 2 ejes → 3 copias distintas', () => {
+  const d = { id: 'a', kind: 'pen', n: [0, 0, 1], pts: [[1, 2, 3]], r: [1] };
+  let k = 0;
+  const out = mirrorAll(d, [{ n: [1, 0, 0], c: 0 }, { n: [0, 1, 0], c: 0 }], () => 'm' + k++);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out.map((o) => o.pts[0]), [[-1, 2, 3], [1, -2, 3], [-1, -2, 3]]);
+  assert.equal(new Set(out.map((o) => o.id)).size, 3);
+});
+
+test('rulingPatch / sweepPatch / startEdge', () => {
+  const p = rulingPatch([[0, 0, 0], [1, 0, 0]], [[0, 0, 2], [1, 0, 2]], 3);
+  assert.deepEqual([p.rows, p.cols], [2, 3]);
+  assert.ok(nearV(patchPoint(p, 1, 1), [1, 0, 1]));
+  assert.deepEqual(startEdge(p), [[0, 0, 0], [0, 0, 1], [0, 0, 2]]);
+  const s = sweepPatch(startEdge(p), [[5, 5, 5], [5, 6, 5], [5, 7, 5]]);
+  assert.deepEqual([s.rows, s.cols], [3, 3]);
+  assert.ok(nearV(patchPoint(s, 2, 2), [0, 2, 2]));
+  assert.throws(() => rulingPatch([[0, 0, 0]], [[1, 1, 1]]));
+});
+
+test('primitivas: dentro de [-1,1], mallas válidas; desconocida falla', () => {
+  for (const t of ['cube', 'sphere', 'tube', 'pyramid']) {
+    const ps = primitivePatches(t, 12);
+    assert.ok(ps.every((p) => p.pos.every((x) => Math.abs(x) <= 1 + 1e-9)), t);
+    const m = patchMesh(ps);
+    const V = m.positions.length / 3;
+    assert.ok(m.indices.length > 0 && m.indices.every((i) => i < V), t);
+    assert.ok(m.lines.every((i) => i < V), t);
+  }
+  assert.throws(() => primitivePatches('donut', 8));
+  const sph = primitivePatches('sphere', 16)[0];
+  for (let o = 0; o < sph.pos.length; o += 3) assert.ok(near(Math.hypot(sph.pos[o], sph.pos[o + 1], sph.pos[o + 2]), 1));
+});
+
+test('transformPatches traslada sin mutar', () => {
+  const ps = primitivePatches('tube', 8);
+  const t = transformPatches(ps, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 10, 0, 1]);
+  assert.ok(near(t[0].pos[1], ps[0].pos[1] + 10));
+});
+
+test('serialize/deserialize v3: guías, opacidad; guía inválida descartada', () => {
+  const g = { id: 'g1', name: 'Guía', m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], opacity: 0.3, visible: true, prim: 'tube', segs: 8, patches: primitivePatches('tube', 8) };
+  const s = { id: 'a', kind: 'pen', color: '#ffffff', o: 0.5, layer: 'l1', n: [0, 0, 1], pts: [[0, 0, 0], [1, 0, 0]], r: [0.1, 0.1] };
+  const out = deserialize(serialize([s], L, [g]));
+  assert.equal(out.guides.length, 1);
+  assert.equal(out.guides[0].prim, 'tube');
+  assert.equal(out.strokes[0].o, 0.5);
+  const bad = JSON.parse(serialize([], L, [g]));
+  bad.guides.push({ id: 'g2', name: 'x', m: [1], patches: [] }, { ...bad.guides[0] });
+  const r = deserialize(JSON.stringify(bad));
+  assert.equal(r.guides.length, 1);
+  assert.equal(r.dropped, 2);
+  assert.equal(deserialize(JSON.stringify({ format: 'trazo3d', version: 2, strokes: [] })).guides.length, 0);
+});
