@@ -621,10 +621,12 @@ function addPattern(m, pt, gr = false) {
   m.defines = { ...(m.defines || {}), PAT: id, ...(gr ? { GRAIN: 1 } : {}) };
   const u = { patK: { value: pt?.k ?? 0 }, patA: { value: ((pt?.a ?? 0) * Math.PI) / 180 }, patC: { value: pt?.c ?? 0 }, patCell: { value: 7 * renderer.getPixelRatio() } };
   const code = (pt ? '\n\tgl_FragColor.rgb = applyPattern(gl_FragColor.rgb, gl_FragCoord.xy);' : '')
-    + (gr ? '\n\tfloat gk = grain(gl_FragCoord.xy);\n\tif (gk < 0.3) discard;\n\tgl_FragColor.a *= smoothstep(0.3, 0.75, gk);' : '');
+    // presión suave → más poros y más claro; fuerte → grafito denso
+    + (gr ? '\n\tfloat gk = grain(gl_FragCoord.xy), gth = mix(0.62, 0.22, vDark);\n\tif (gk < gth) discard;\n\tgl_FragColor.a *= smoothstep(gth, gth + 0.4, gk) * mix(0.4, 1.0, vDark);' : '');
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
-    sh.fragmentShader = PAT_GLSL + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + code);
+    sh.fragmentShader = PAT_GLSL + (gr ? 'varying float vDark;\n' : '') + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + code);
+    if (gr) sh.vertexShader = 'attribute float aDark;\nvarying float vDark;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvDark = aDark;');
   };
   m.customProgramCacheKey = () => `pat${id}${gr ? 'g' : ''}${m.type}`;
 }
@@ -652,6 +654,18 @@ function curvedFill(scr, wpp) {
   }
   return t.length ? { pts, t } : null;
 }
+/** Lápiz: oscuridad por vértice desde la presión (r/rn). Sin rn (trazos antiguos) → 1. Orden de vértices de buildTube. */
+const PEN_W0 = 0.45; // grosor mínimo relativo del lápiz: la presión sobre todo oscurece
+function pencilDark(d, nv) {
+  const segs = 6, CAP = 2, N = Math.max(2, d.r.length);
+  const r = d.r.length === 1 ? [d.r[0], d.r[0]] : d.r;
+  const dk = r.map((x) => (d.rn ? clamp((x / d.rn - PEN_W0) / (1 - PEN_W0), 0, 1) : 1));
+  const out = new Float32Array(nv), tip0 = (N + 2 * CAP) * segs;
+  for (let v = 0; v < nv; v++) {
+    out[v] = v < N * segs ? dk[Math.floor(v / segs)] : v === tip0 ? dk[0] : v === tip0 + 1 ? dk[N - 1] : v < (N + CAP) * segs ? dk[0] : dk[N - 1];
+  }
+  return out;
+}
 function geometry(d) {
   const g = new THREE.BufferGeometry();
   if (FILL_KINDS.has(d.kind)) {
@@ -662,6 +676,7 @@ function geometry(d) {
     const { positions, indices } = buildTube(d.pts, d.r, d.n, d.kind === 'glow' ? 8 : 6);
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     g.setIndex(new THREE.BufferAttribute(indices, 1));
+    if (d.gr) g.setAttribute('aDark', new THREE.BufferAttribute(pencilDark(d, positions.length / 3), 1));
   }
   if (d.mt === 'shaded') g.computeVertexNormals();
   g.computeBoundingSphere();
@@ -922,10 +937,10 @@ function shapePoint(e) {
   return { ...s, p: state.snapGrid ? snapToGrid(s.p) : s.p, snapped: false };
 }
 const PRESSURE = {
-  pen: (p) => 0.15 + 0.85 * Math.pow(p, 0.8), glow: (p) => 0.15 + 0.85 * Math.pow(p, 0.8),
+  pen: (p) => PEN_W0 + (1 - PEN_W0) * Math.pow(p, 0.8), glow: (p) => 0.15 + 0.85 * Math.pow(p, 0.8),
   ink: (p) => 0.05 + 0.95 * Math.pow(p, 1.5), marker: () => 1, shape: () => 1, fill: () => 0.4,
 };
-const pressureOf = (e, tool) => (e.pointerType === 'pen' && state.pressure ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : tool === 'fill' ? 0.4 : 0.6));
+const pressureOf = (e, tool) => (e.pointerType === 'pen' && state.pressure ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : tool === 'fill' ? 0.4 : tool === 'pen' ? 0.8 : 0.6));
 const sizeOf = (tool) => state.size[tool] ?? 2;
 function wantsInput(e) {
   if (e.pointerType === 'pen') return true;
@@ -967,7 +982,7 @@ stage.addEventListener('pointerdown', (e) => {
     scr: [[e.clientX, e.clientY]], scr0: [e.clientX, e.clientY], mode: null, holdAt: [e.clientX, e.clientY],
     data: { id: uid(), ...strokeStyle('pen', tool === 'fill' ? 'flat' : state.mat[ck], state.pat[ck]), color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
-  if (tool === 'pen' && live.data.kind === 'pen' && live.data.mt !== 'cutout') live.data.gr = 1;
+  if (tool === 'pen' && live.data.kind === 'pen' && live.data.mt !== 'cutout') Object.assign(live.data, { gr: 1, rn: (sizeOf(tool) / 2) * wpp });
   armHold();
   showSnap(sp);
 }, { capture: true });
@@ -1100,7 +1115,7 @@ function commitLive(l) {
   d.kind = st.kind;
   if (st.mt) d.mt = st.mt;
   if (st.pt) d.pt = st.pt;
-  if (d.kind !== 'pen' || d.mt === 'cutout') delete d.gr;
+  if (d.kind !== 'pen' || d.mt === 'cutout') { delete d.gr; delete d.rn; }
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
     const curved = activeGuideObj() && curvedFill(l.tool === 'shape' ? l.shapeScr : l.scr, l.wpp);
@@ -1389,9 +1404,9 @@ function syncStyleUI() {
 function restyle(d, patch) {
   const cur = { mat: GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat', pat: d.pt || { ...NO_PATTERN, t: 'none' } };
   const st = strokeStyle(d.kind, patch.mat || cur.mat, { ...cur.pat, ...patch.pat });
-  const { mt: _m, pt: _p, gr, ...rest } = d;
+  const { mt: _m, pt: _p, gr, rn, ...rest } = d;
   const keepGr = gr && st.kind === 'pen' && st.mt !== 'cutout';
-  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}), ...(keepGr ? { gr: 1 } : {}) };
+  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}), ...(keepGr ? { gr: 1, ...(rn ? { rn } : {}) } : {}) };
 }
 /** Cambia material/patrón de la herramienta, o de la selección (un comando). */
 function applyStyle(patch) {

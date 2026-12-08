@@ -368,3 +368,13 @@ test('grafito (lápiz): gr=1 ida y vuelta; inválido en relleno, luz, recorte u 
   f.strokes[0].gr = 1;
   assert.equal(deserialize(JSON.stringify(f)).dropped, 1);
 });
+test('lápiz: rn (radio nominal → oscuridad por presión) ida y vuelta, escala con la transformación, inválidos descartados', () => {
+  const base = { id: 'a', kind: 'pen', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0]], r: [0.05, 0.1], gr: 1, rn: 0.1 };
+  assert.equal(deserialize(serialize([base], L)).strokes[0].rn, 0.1);
+  assert.ok(Math.abs(transformStroke(base, [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]).rn - 0.2) < 1e-12);
+  assert.equal(transformStroke({ ...base, rn: undefined }, [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]).rn, undefined);
+  for (const bad of [{ rn: 0 }, { rn: -1 }, { rn: 'x' }, { gr: undefined, rn: 0.1 }]) {
+    const j = JSON.parse(serialize([base], L)); Object.assign(j.strokes[0], bad);
+    assert.equal(deserialize(JSON.stringify(j)).dropped, 1, JSON.stringify(bad));
+  }
+});
