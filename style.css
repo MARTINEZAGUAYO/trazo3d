@@ -90,6 +90,26 @@ input.num::-webkit-inner-spin-button, input.num::-webkit-outer-spin-button { -we
 .sub { display: inline-flex; align-items: center; gap: 2px; }
 .guide-row.active .name { color: #9fb4ff; }
 #layersPanel, #menu { top: 72px; right: 12px; }
+#planeChip { position: fixed; top: calc(98px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 2; min-height: 32px; font-size: 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 0 12px; gap: 8px; color: var(--fg); }
+#planeChip .dot { width: 10px; height: 10px; border-radius: 50%; }
+#viewCube { position: fixed; top: calc(14px + env(safe-area-inset-top)); right: 18px; width: 64px; height: 64px; perspective: 500px; z-index: 2; }
+#viewCube .cube { position: absolute; inset: 0; transform-style: preserve-3d; }
+#viewCube .face { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600;
+  background: var(--bg); border: 1.5px solid var(--line); color: var(--fg); backface-visibility: hidden; cursor: pointer; border-radius: 6px; }
+#viewCube .face:hover { background: var(--hover); }
+#viewCube .f-front { transform: translateZ(32px); border-color: #3d8bff; }
+#viewCube .f-back { transform: rotateY(180deg) translateZ(32px); border-color: #3d8bff; }
+#viewCube .f-right { transform: rotateY(90deg) translateZ(32px); border-color: #ff5a5a; }
+#viewCube .f-left { transform: rotateY(-90deg) translateZ(32px); border-color: #ff5a5a; }
+#viewCube .f-top { transform: rotateX(90deg) translateZ(32px); border-color: #2fb36b; }
+#viewCube .f-bottom { transform: rotateX(-90deg) translateZ(32px); border-color: #2fb36b; }
+#tutorial { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .25); }
+#tutorial .tcard { background: var(--bg); color: var(--fg); border-radius: 18px; padding: 20px; max-width: 360px; box-shadow: var(--shadow); border: 1px solid var(--line); }
+#tutorial .tstep { font-weight: 700; margin-bottom: 8px; }
+#tutorial .ttext { color: var(--dim); line-height: 1.45; margin: 0 0 14px; }
+#tutorial .row { display: flex; gap: 8px; justify-content: flex-end; }
+#tutorial .primary { background: var(--on); color: var(--onfg); }
 #menu .danger { color: #ff7a7a; }
 
 #swatches { display: grid; grid-template-columns: repeat(6, 36px); gap: 6px; padding: 6px; justify-content: center; }

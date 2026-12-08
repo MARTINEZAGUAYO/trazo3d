@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -73,6 +73,29 @@ scene.add(floorGrid);
 const workGrid = new THREE.GridHelper(12, 48, 0x6a6a80, 0x22222b);
 Object.assign(workGrid.material, { transparent: true, opacity: 0.55, depthWrite: false, vertexColors: false });
 scene.add(workGrid);
+// Hoja de dibujo visible: relleno tenue, borde, línea donde toca el suelo y asa para moverla
+const SHEET = 12;
+const sheet = new THREE.Group();
+const sheetFill = new THREE.Mesh(new THREE.PlaneGeometry(SHEET, SHEET), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false }));
+const sheetEdge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => new THREE.Vector3((x * SHEET) / 2, (y * SHEET) / 2, 0))),
+  new THREE.LineBasicMaterial({ transparent: true, opacity: 0.75 }));
+sheet.add(sheetFill, sheetEdge);
+scene.add(sheet);
+const groundLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ transparent: true, opacity: 0.9 }));
+scene.add(groundLine);
+const handleMat = new THREE.MeshBasicMaterial({ depthTest: false, transparent: true });
+const planeHandle = new THREE.Group();
+{
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.6, 10), handleMat);
+  shaft.rotation.x = Math.PI / 2;
+  const tipA = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.45, 14), handleMat);
+  tipA.rotation.x = Math.PI / 2; tipA.position.z = 0.95;
+  const tipB = tipA.clone(); tipB.rotation.x = -Math.PI / 2; tipB.position.z = -0.95;
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), handleMat);
+  planeHandle.add(shaft, tipA, tipB, knob);
+  planeHandle.traverse((o) => { o.renderOrder = 12; });
+}
+scene.add(planeHandle);
 
 // Planos espejo (X rojo, Y verde, Z azul), por el origen
 const MIRROR_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
@@ -148,7 +171,7 @@ const state = {
   opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
   mat: { pen: 'flat', ink: 'flat', marker: 'flat', glow: 'glow', shape: 'flat', fill: 'flat' },
   pat: { pen: { ...NO_PATTERN }, ink: { ...NO_PATTERN }, marker: { ...NO_PATTERN }, glow: { ...NO_PATTERN }, shape: { ...NO_PATTERN }, fill: { ...NO_PATTERN } },
-  plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion() },
+  plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion(), auto: true },
   activeLayer: 'l1',
   shadows: true, sun: { az: 35, el: 55 },
 };
@@ -176,7 +199,7 @@ function applyTheme(light) {
   document.querySelector('meta[name=theme-color]').content = T.meta;
   scene.background.setHex(T.bg);
   for (const m of matCache.values()) if (m.userData.cutout) m.color.copy(scene.background);
-  floorGrid.material.color.setHex(T.floor); workGrid.material.color.setHex(T.work);
+  floorGrid.material.color.setHex(T.floor); tintPlane();
   floorGrid.material.needsUpdate = workGrid.material.needsUpdate = true;
   for (const k in state.color) if (state.color[k] === other.ink) state.color[k] = T.ink; // tinta por defecto visible sobre el fondo
   updateSwatch();
@@ -187,7 +210,7 @@ function applyTheme(light) {
 let needsRender = true;
 const requestRender = () => { needsRender = true; };
 let snapCache = null;
-controls.addEventListener('change', () => { snapCache = null; placeGrid(); saveViewSoon(); requestRender(); });
+controls.addEventListener('change', () => { snapCache = null; autoPlane(); placeGrid(); updateCube(); saveViewSoon(); requestRender(); });
 tc.addEventListener('change', requestRender);
 function draw() { state.bloom ? composer.render() : renderer.render(scene, camera); }
 renderer.setAnimationLoop((t) => {
@@ -264,6 +287,35 @@ const BASES = { front: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], side: [[0, 0, -1], [0,
 const AX = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 const GRID_Q = new THREE.Quaternion().setFromAxisAngle(AX.x, Math.PI / 2);
 const STEP = 0.25;
+const PLANE_COL = { front: 0x3d8bff, side: 0xff5a5a, floor: 0x2fb36b, view: 0x9b6bff };
+const PLANE_NAME = { front: 'Frente', side: 'Lado', floor: 'Suelo', view: 'Vista' };
+const planeColor = () => (state.plane.yaw || state.plane.tilt ? PLANE_COL.view : PLANE_COL[state.plane.key]);
+function tintPlane() {
+  const c = planeColor();
+  for (const m of [workGrid.material, sheetFill.material, sheetEdge.material, groundLine.material, handleMat]) m.color.setHex(c);
+  const chip = $('#planeChip');
+  if (chip) {
+    const P = state.plane;
+    chip.querySelector('.dot').style.background = '#' + c.toString(16).padStart(6, '0');
+    chip.querySelector('.txt').textContent = state.activeGuide === 'plane'
+      ? `Hoja: ${PLANE_NAME[P.yaw || P.tilt ? 'view' : P.key]}${P.auto ? ' · auto' : ''} · prof. ${frame.n.dot(P.pivot).toFixed(2)}`
+      : `Guía: ${guideById(state.activeGuide)?.name || ''}`;
+  }
+}
+/** Plano automático: al girar la vista se usa la hoja que más mira hacia ti (con histéresis). */
+function autoPlane() {
+  const P = state.plane;
+  if (!P.auto || state.activeGuide !== 'plane' || live) return;
+  const cur = P.yaw || P.tilt || P.key === 'view' ? null : P.key;
+  const k = pickAutoPlane(camera.position.clone().sub(controls.target).toArray(), cur);
+  if (k !== cur) { Object.assign(P, { key: k, yaw: 0, tilt: 0 }); updatePlane(); }
+}
+function setAutoPlane(on) {
+  state.plane.auto = on;
+  if (on) { usePlane(); autoPlane(); }
+  updatePlane();
+  toast(on ? 'Hoja automática: cambia sola al girar la vista' : 'Hoja fija');
+}
 function updatePlane() {
   const P = state.plane;
   const base = P.key === 'view' ? P.viewQ.clone()
@@ -284,11 +336,45 @@ function updatePlane() {
   $('#depthOut').value = depth.toFixed(2);
   $('#yaw').value = P.yaw; $('#yawOut').value = `${P.yaw}°`;
   $('#tilt').value = P.tilt; $('#tiltOut').value = `${P.tilt}°`;
-  $$('#planes [data-plane]').forEach((b) => b.classList.toggle('on', state.activeGuide === 'plane' && b.dataset.plane === P.key));
+  $$('#planes [data-plane]').forEach((b) => b.classList.toggle('on', b.dataset.plane === 'auto' ? P.auto : state.activeGuide === 'plane' && !P.auto && b.dataset.plane === P.key));
+  sheet.quaternion.copy(frame.q);
+  tintPlane();
   placeGrid();
   updateHelpers();
   saveViewSoon();
 }
+let planeDrag = null;
+function screenOf(p) {
+  const r = canvas.getBoundingClientRect(), v = p.clone().project(camera);
+  return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+}
+stage.addEventListener('pointerdown', (e) => {
+  if (!planeHandle.visible || state.activeGuide !== 'plane' || live) return;
+  camera.updateMatrixWorld();
+  const s = screenOf(planeHandle.position);
+  if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 34) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  planeDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, p0: planeHandle.position.clone(), depth0: frame.n.dot(state.plane.pivot) };
+  try { stage.setPointerCapture(e.pointerId); } catch { /* sin captura */ }
+}, { capture: true });
+stage.addEventListener('pointermove', (e) => {
+  if (!planeDrag || e.pointerId !== planeDrag.id) return;
+  e.stopImmediatePropagation();
+  const a = screenOf(planeDrag.p0), b = screenOf(planeDrag.p0.clone().add(frame.n));
+  const sx = b.x - a.x, sy = b.y - a.y, L2 = sx * sx + sy * sy, dx = e.clientX - planeDrag.x, dy = e.clientY - planeDrag.y;
+  let dd;
+  if (L2 > 25 * 25) dd = (dx * sx + dy * sy) / L2; // la flecha se ve de lado: seguirla
+  else { // la hoja te mira de frente: arriba = más lejos
+    const away = planeDrag.p0.clone().sub(camera.position).normalize();
+    dd = -dy * worldPerPixel(planeDrag.p0) * Math.sign(frame.n.dot(away) || 1) * 2;
+  }
+  const depth = Math.round((planeDrag.depth0 + dd) / 0.05) * 0.05;
+  state.plane.pivot.addScaledVector(frame.n, depth - frame.n.dot(state.plane.pivot));
+  updatePlane();
+}, { capture: true });
+const endPlaneDrag = (e) => { if (planeDrag && e.pointerId === planeDrag.id) { e.stopImmediatePropagation(); planeDrag = null; toast(`Profundidad ${frame.n.dot(state.plane.pivot).toFixed(2)}`); } };
+stage.addEventListener('pointerup', endPlaneDrag, { capture: true });
+stage.addEventListener('pointercancel', endPlaneDrag, { capture: true });
 function inPlane(p) {
   const rel = p.clone().sub(state.plane.pivot);
   return [rel.dot(frame.u), rel.dot(frame.v)];
@@ -299,6 +385,20 @@ function placeGrid() {
   const p = t.addScaledVector(frame.n, -workPlane.distanceToPoint(t));
   const [du, dv] = inPlane(p);
   workGrid.position.copy(fromPlane(Math.round(du / STEP) * STEP, Math.round(dv / STEP) * STEP));
+  sheet.position.copy(workGrid.position);
+  // línea de contacto con el suelo (y = 0) dentro de la hoja
+  const c = sheet.position, h = SHEET / 2, pts = [];
+  for (const [a, b, swap] of [[frame.u, frame.v, false], [frame.v, frame.u, true]]) {
+    if (Math.abs(b.y) < 1e-3) continue;
+    for (const s of [-h, h]) { const t = (-c.y - a.y * s) / b.y; if (Math.abs(t) <= h + 1e-6) pts.push(c.clone().addScaledVector(swap ? frame.v : frame.u, s).addScaledVector(swap ? frame.u : frame.v, t)); }
+  }
+  groundLine.visible = pts.length >= 2 && Math.abs(frame.n.y) < 0.99 && workGrid.visible;
+  if (groundLine.visible) { groundLine.geometry.setFromPoints(pts.slice(0, 2)); groundLine.geometry.computeBoundingSphere(); }
+  // asa: abajo a la izquierda del centro, tamaño constante en pantalla
+  const wpp0 = worldPerPixel(c);
+  planeHandle.position.copy(c).addScaledVector(frame.u, -150 * wpp0).addScaledVector(frame.v, -110 * wpp0);
+  planeHandle.quaternion.copy(frame.q);
+  planeHandle.scale.setScalar(26 * worldPerPixel(planeHandle.position));
 }
 const snapToGrid = (p) => { const [du, dv] = inPlane(p); return fromPlane(Math.round(du / STEP) * STEP, Math.round(dv / STEP) * STEP); };
 function usePlane(key) {
@@ -312,7 +412,9 @@ function usePlane(key) {
 function updateHelpers() {
   const show = $('#grid').checked;
   floorGrid.visible = show;
-  workGrid.visible = show && state.activeGuide === 'plane';
+  workGrid.visible = sheet.visible = planeHandle.visible = show && state.activeGuide === 'plane';
+  groundLine.visible = groundLine.visible && workGrid.visible;
+  tintPlane();
   guideRoot.visible = show;
   for (const k of 'xyz') mirrorVis[k].visible = show && state.mirror.on && state.mirror[k];
   for (const g of guides) styleGuide(g);
@@ -1079,6 +1181,15 @@ function setPick(mode) { // 'eyedrop' | 'inject' | null
   $('#eyedrop').classList.toggle('on', state.eyedrop); $('#injector').classList.toggle('on', state.inject);
   if (mode) { closePanels(); toast(mode === 'inject' ? 'Inyector: toca un trazo' : 'Cuentagotas: toca un trazo'); }
 }
+/** Pone la hoja en el punto de un trazo bajo (x,y). true si había trazo. */
+function anchorAtXY(x, y) {
+  const hit = pickStroke({ clientX: x, clientY: y }, false);
+  if (!hit) return false;
+  state.plane.pivot.copy(hit.point);
+  usePlane();
+  toast('Hoja puesta en el trazo: dibuja encima');
+  return true;
+}
 function anchorAt(e) {
   const hit = pickStroke(e, false);
   if (!hit) { toast('Toca un trazo para anclar el plano'); return; }
@@ -1138,7 +1249,7 @@ stage.addEventListener('pointerup', (e) => {
   const now = performance.now();
   if (tapMoved || now - tapT0 > 300) return;
   if (tapMax === 1) {
-    if (now - last1.t < 330 && Math.hypot(e.clientX - last1.x, e.clientY - last1.y) < 40) { last1.t = 0; snapNearestView(); }
+    if (now - last1.t < 330 && Math.hypot(e.clientX - last1.x, e.clientY - last1.y) < 40) { last1.t = 0; if (!anchorAtXY(e.clientX, e.clientY)) snapNearestView(); }
     else last1 = { t: now, x: e.clientX, y: e.clientY };
   } else if (tapMax === 2) undo();
   else if (tapMax === 3) {
@@ -1420,12 +1531,41 @@ $('#savePreset').onclick = () => {
 };
 
 $$('#tools [data-tool]').forEach((b) => (b.onclick = () => selectTool(b.dataset.tool)));
-$$('#planes [data-plane]').forEach((b) => (b.onclick = () => usePlane(b.dataset.plane)));
+$$('#planes [data-plane]').forEach((b) => (b.onclick = () => { if (b.dataset.plane === 'auto') setAutoPlane(!state.plane.auto); else { state.plane.auto = false; usePlane(b.dataset.plane); } }));
+$('#planeChip').onclick = () => togglePanel('planePanel');
+
+// Cubo de vista: gira con la cámara; tocar una cara lleva a esa vista
+function updateCube() {
+  camera.updateMatrixWorld();
+  const m = new THREE.Matrix4().extractRotation(camera.matrixWorldInverse).elements.slice();
+  for (const i of [1, 4, 6, 9, 13, 7]) m[i] = -m[i]; // S·R·S con S = diag(1,-1,1): CSS tiene y hacia abajo
+  $('#viewCube .cube').style.transform = `translateZ(-32px) matrix3d(${m.map((x) => x.toFixed(5)).join(',')})`;
+}
+$('#viewCube').onclick = (e) => { const f = viewCubeFace(e.target.closest('[data-face]')?.dataset.face); if (f) view(f.dir, f.key); };
+
+// Mini tutorial (primera vez; también desde el menú)
+const TUT = [
+  ['Dibujas sobre una hoja', 'La hoja de color es donde cae tu trazo. Azul = frente, rojo = lado, verde = suelo. En modo Auto cambia sola al girar la vista.'],
+  ['Gira y mueve la hoja', 'Gira con 1 dedo y haz zoom con 2. Arrastra la flecha de la hoja para acercarla o alejarla y dibujar a otra profundidad.'],
+  ['Dibuja encima de lo hecho', 'Toca dos veces un trazo con el dedo: la hoja se coloca ahí. El cubo de la esquina te lleva a cada vista.'],
+];
+let tutStep = 0;
+function showTutorial(i) {
+  tutStep = i;
+  $('#tutorial').hidden = i >= TUT.length;
+  if (i >= TUT.length) { try { localStorage.setItem('trazo3d-tut', '1'); } catch { /* sin almacenamiento */ } return; }
+  $('#tutorial .tstep').textContent = `${i + 1}/${TUT.length} · ${TUT[i][0]}`;
+  $('#tutorial .ttext').textContent = TUT[i][1];
+  $('#tNext').textContent = i === TUT.length - 1 ? 'Empezar' : 'Siguiente';
+}
+$('#tNext').onclick = () => showTutorial(tutStep + 1);
+$('#tSkip').onclick = () => showTutorial(TUT.length);
+$('#showTut').onclick = () => { closePanels(); showTutorial(0); };
 $('#depth').oninput = (e) => { state.plane.pivot.addScaledVector(frame.n, +e.target.value - frame.n.dot(state.plane.pivot)); usePlane(); };
-$('#yaw').oninput = (e) => { state.plane.yaw = +e.target.value; usePlane(); };
-$('#tilt').oninput = (e) => { state.plane.tilt = +e.target.value; usePlane(); };
+$('#yaw').oninput = (e) => { state.plane.yaw = +e.target.value; state.plane.auto = false; usePlane(); };
+$('#tilt').oninput = (e) => { state.plane.tilt = +e.target.value; state.plane.auto = false; usePlane(); };
 $('#alignView').onclick = () => {
-  Object.assign(state.plane, { key: 'view', yaw: 0, tilt: 0 });
+  Object.assign(state.plane, { key: 'view', yaw: 0, tilt: 0, auto: false });
   state.plane.viewQ.copy(camera.quaternion);
   state.plane.pivot.copy(controls.target);
   usePlane();
@@ -1694,7 +1834,7 @@ const saveViewSoon = debounce(() => {
   const P = state.plane;
   kv('readwrite', 'view', {
     cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
-    plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray() }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
+    plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray(), auto: P.auto }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
     mirror: { ...state.mirror }, shadows: state.shadows, sun: { ...state.sun },
     brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, mat: { ...state.mat }, pat: JSON.parse(JSON.stringify(state.pat)), pressure: state.pressure, stab: state.stab, light: state.light },
   }).catch(() => {});
@@ -1730,7 +1870,7 @@ async function restore() {
       if (v.ortho) { setOrtho(true); ortho.position.fromArray(v.orthoCam); fitOrtho(v.orthoH); ortho.zoom = v.orthoZoom; ortho.updateProjectionMatrix(); controls.update(); }
       const P = v.plane;
       if (P && (P.key in BASES || P.key === 'view')) {
-        Object.assign(state.plane, { key: P.key, yaw: +P.yaw || 0, tilt: +P.tilt || 0 });
+        Object.assign(state.plane, { key: P.key, yaw: +P.yaw || 0, tilt: +P.tilt || 0, auto: P.auto !== false });
         state.plane.pivot.fromArray(P.pivot);
         state.plane.viewQ.fromArray(P.viewQ);
       }
@@ -1746,6 +1886,9 @@ async function restore() {
   restored = true;
   applyTheme(state.light);
   syncSun();
+  updateCube();
+  let seen = false; try { seen = !!localStorage.getItem('trazo3d-tut'); } catch { /* sin almacenamiento */ }
+  if (!seen) showTutorial(0);
   shadowDirty = true;
   syncPressure();
   setBrush(state.brush);

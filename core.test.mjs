@@ -339,3 +339,20 @@ test('fitSun: el volumen de sombra cubre la caja y el suelo; dirección por azim
   assert.ok(g.half >= 1 && nearV(g.dir, [1, 0, 0], 1e-9));
   assert.throws(() => fitSun([0, 0, 0], [1, 1, 1], 0, 91));
 });
+import { pickAutoPlane, viewCubeFace } from './core.js';
+test('pickAutoPlane: eje dominante de la vista, con histéresis', () => {
+  assert.equal(pickAutoPlane([0, 0, 5], null), 'front');
+  assert.equal(pickAutoPlane([3, 0, 0.5], 'front'), 'side');
+  assert.equal(pickAutoPlane([0.2, 4, 0.3], 'front'), 'floor');
+  assert.equal(pickAutoPlane([1, 0, 1.05], 'side'), 'side'); // casi empate: se queda
+  assert.equal(pickAutoPlane([1, 0, 1.6], 'side'), 'front');
+  assert.equal(pickAutoPlane([0, 0, 0], 'floor'), 'floor'); // degenerado
+  assert.equal(pickAutoPlane([-2, 0.1, 0.1], 'view'), 'side');
+});
+test('viewCubeFace: cara → dirección de cámara y plano', () => {
+  assert.deepEqual(viewCubeFace('front'), { dir: [0, 0, 1], key: 'front' });
+  assert.deepEqual(viewCubeFace('back'), { dir: [0, 0, -1], key: 'front' });
+  assert.deepEqual(viewCubeFace('top').key, 'floor');
+  assert.ok(viewCubeFace('top').dir[1] === 1 && viewCubeFace('top').dir[2] > 0);
+  assert.equal(viewCubeFace('nope'), null);
+});

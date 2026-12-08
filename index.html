@@ -20,6 +20,7 @@
 
 <header id="top">
   <div class="group" id="planes" role="radiogroup" aria-label="Plano de dibujo">
+    <button data-plane="auto" title="La hoja cambia sola según la vista">Auto</button>
     <button data-plane="front">Frente</button>
     <button data-plane="side">Lado</button>
     <button data-plane="floor">Suelo</button>
@@ -70,6 +71,19 @@
   <button id="injector" data-icon="inject" title="Inyector: toca un trazo para copiar su pincel, color, tamaño y opacidad"></button>
   <button id="presetsBtn" data-icon="presets" title="Pinceles guardados" data-panel="presetPanel"></button>
 </aside>
+
+<button id="planeChip" title="Hoja de dibujo: toca para ajustarla"><span class="dot"></span><span class="txt"></span></button>
+
+<div id="viewCube" aria-label="Cubo de vista"><div class="cube">
+  <div class="face f-front" data-face="front">Frente</div><div class="face f-back" data-face="back">Atrás</div>
+  <div class="face f-right" data-face="right">Der.</div><div class="face f-left" data-face="left">Izq.</div>
+  <div class="face f-top" data-face="top">Arriba</div><div class="face f-bottom" data-face="bottom">Abajo</div>
+</div></div>
+
+<div id="tutorial" hidden><div class="tcard">
+  <div class="tstep"></div><p class="ttext"></p>
+  <div class="row"><button id="tSkip">Saltar</button><button id="tNext" class="primary">Siguiente</button></div>
+</div></div>
 
 <div id="subbar" class="bar" hidden>
   <span class="sub" data-for="shape">
@@ -201,6 +215,7 @@
   <label class="check"><input type="checkbox" id="grid" checked> Mostrar rejilla y guías</label>
   <label class="check"><input type="checkbox" id="fingerDraw"> Dibujar con el dedo</label>
   <div class="help">Gestos: 1 dedo gira · 2 dedos zoom/desplazar · doble toque = vista exacta más cercana · mantener = fijar centro de giro · 3 dedos arriba/abajo = campo de visión · doble toque con 3 dedos = ortográfica</div>
+  <button id="showTut">Ver tutorial</button>
   <button id="clearAll" class="danger">Borrar todo</button>
   <input type="file" id="fileIn" accept=".json,application/json" hidden>
 </div>

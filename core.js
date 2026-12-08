@@ -505,3 +505,15 @@ export function fitSun(min, max, az, el) {
   const dir = [Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)];
   return { dir, target, pos: target.map((x, i) => x + dir[i] * R * 2), half: R * 1.05, near: R * 0.5, far: R * 3.5 };
 }
+/** Plano automático: el eje más alineado con la vista (d = cámara − objetivo). Cambia solo si supera al actual en hyst. */
+export function pickAutoPlane(d, cur, hyst = 0.12) {
+  const L = Math.hypot(d[0], d[1], d[2]);
+  if (!(L > 0)) return cur;
+  const a = { side: Math.abs(d[0]) / L, floor: Math.abs(d[1]) / L, front: Math.abs(d[2]) / L };
+  const best = Object.keys(a).reduce((x, y) => (a[y] > a[x] ? y : x));
+  if (!(cur in a)) return best;
+  return a[best] > a[cur] + hyst ? best : cur;
+}
+const CUBE = { front: [[0, 0, 1], 'front'], back: [[0, 0, -1], 'front'], right: [[1, 0, 0], 'side'], left: [[-1, 0, 0], 'side'], top: [[0, 1, 1e-4], 'floor'], bottom: [[0, -1, 1e-4], 'floor'] };
+/** Cara del cubo de vista → {dir de la cámara, plano}. */
+export function viewCubeFace(f) { return CUBE[f] ? { dir: CUBE[f][0].slice(), key: CUBE[f][1] } : null; }
