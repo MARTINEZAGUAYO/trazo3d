@@ -34,6 +34,7 @@ const ICONS = {
   magnet: 'M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4', drop: 'M14 4l6 6-2 2-6-6z M12 8l-8 8v4h4l8-8',
   pressure: 'M3 18c3 0 4-2 6-6s3-6 5-6 3 3 4 6 2 6 3 6 M3 21h18', inject: 'M18 3l3 3 M16 5l3 3 M17.5 6.5l-9 9 M7 13l4 4 M8.5 15.5L4 20',
   presets: 'M5 4h14v16l-7-4-7 4z',
+  full: 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5', palette: 'M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2 1.5-2H18a3 3 0 0 0 3-3c0-6-4-11-9-11z M7.5 11.5h.01 M10 7.5h.01 M15 7.5h.01',
 };
 const icon = (k) => `<svg viewBox="0 0 24 24"><path d="${ICONS[k]}"/></svg>`;
 $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
@@ -1320,6 +1321,7 @@ function selectTool(t) {
 const BRUSH_INFO = { pen: ['pen', 'Lápiz'], ink: ['ink', 'Tinta'], marker: ['marker', 'Rotulador'], glow: ['glow', 'Luz'] };
 function syncSize() {
   const t = state.tool, on = t in state.size;
+  syncPuck();
   $('#size').disabled = $('#sizeNum').disabled = !on;
   if (on) { $('#size').value = state.size[t]; $('#sizeNum').value = state.size[t]; } else $('#sizeNum').value = '';
 }
@@ -1339,6 +1341,7 @@ function currentColor() {
 }
 function updateSwatch() {
   const { c, o } = currentColor();
+  syncPuck();
   $('#swatch').style.background = c;
   $('#swatch').style.opacity = 0.3 + 0.7 * o;
   $('#opacity').value = Math.round(o * 100);
@@ -1419,7 +1422,35 @@ for (const [id, key] of [['patK', 'k'], ['patA', 'a'], ['patC', 'c']]) {
 }
 
 // Lista de pinceles
-$('#brushes').innerHTML = BRUSHES.map((b) => `<button data-brush="${b}">${icon(BRUSH_INFO[b][0])}${BRUSH_INFO[b][1]}</button>`).join('');
+$('#brushes').innerHTML = BRUSHES.map((b) => `<button data-brush="${b}"><canvas width="240" height="96"></canvas>${BRUSH_INFO[b][1]}</button>`).join('');
+/** Vista previa de cada pincel: una curva en S con su color, tamaño y carácter. */
+function drawBrushPreviews() {
+  const dark = !state.light;
+  for (const b of BRUSHES) {
+    const cv = $(`#brushes [data-brush="${b}"] canvas`), g = cv.getContext('2d');
+    g.clearRect(0, 0, cv.width, cv.height);
+    const col = state.color[b] === '#ffffff' && !dark ? '#1d1d1f' : state.color[b];
+    const w = clamp(state.size[b], 2, 26) * 1.6, N = 60;
+    const P = (t) => [20 + t * 200, 48 + Math.sin(t * Math.PI * 2) * 22];
+    g.lineCap = 'round'; g.strokeStyle = col; g.fillStyle = col;
+    if (b === 'glow') { g.shadowColor = col; g.shadowBlur = 14; }
+    g.globalAlpha = b === 'marker' ? 0.55 : state.opacity[b];
+    if (b === 'ink') { // trazo con presión: fino-grueso-fino
+      for (let i = 0; i < N; i++) {
+        const t = i / N, [x0, y0] = P(t), [x1, y1] = P((i + 1) / N);
+        g.lineWidth = Math.max(1, w * Math.sin(Math.PI * (t + 0.5 / N)));
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      }
+    } else {
+      g.lineWidth = b === 'pen' ? Math.max(2, w * 0.6) : w;
+      if (b === 'marker') g.lineCap = 'butt';
+      g.beginPath();
+      for (let i = 0; i <= N; i++) g.lineTo(...P(i / N));
+      g.stroke();
+    }
+    g.shadowBlur = 0; g.globalAlpha = 1;
+  }
+}
 $('#brushes').onclick = (e) => { const b = e.target.closest('[data-brush]'); if (b) { setBrush(b.dataset.brush); closePanels(); } };
 // Arrastrar el icono del pincel arriba/abajo cambia de pincel; un toque abre la lista
 dragGesture($('#brushType'), (dx, dy, st) => {
@@ -1445,7 +1476,59 @@ function dragGesture(el, onMove, onStart, onEnd, onTap) {
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
   el.addEventListener('click', (e) => { if (el.dataset.dragged) { e.stopImmediatePropagation(); e.preventDefault(); return; } if (onTap) onTap(); }, true);
 }
-function togglePanel(id) { const p = $('#' + id); closePanels(id); p.hidden = !p.hidden; if (id === 'colorPanel' && !p.hidden) drawWheel(); if (id === 'presetPanel' && !p.hidden) renderPresets(); }
+function togglePanel(id) { const p = $('#' + id); closePanels(id); p.hidden = !p.hidden; if (id === 'colorPanel' && !p.hidden) drawWheel(); if (id === 'presetPanel' && !p.hidden) renderPresets(); if (id === 'brushList' && !p.hidden) drawBrushPreviews(); }
+
+// ---------- Interfaz estilo SketchBook: menú rápido radial, puck, herramientas 3D, pantalla limpia ----------
+const RING_R = 108;
+$$('#ring [data-lg]').forEach((b, i, all) => { // semicírculo sobre el botón
+  const a = Math.PI * (1 - i / (all.length - 1));
+  b.style.left = `${Math.cos(a) * RING_R}px`; b.style.top = `${-30 - Math.sin(a) * RING_R}px`;
+});
+function setLagoon(open) { $('#ring').hidden = !open; $('#lagoon').classList.toggle('open', open); }
+$('#lagoonBtn').onclick = () => setLagoon($('#ring').hidden);
+function setClean(on) { document.body.classList.toggle('clean', on); if (on) closePanels(); toast(on ? 'Pantalla limpia: el menú rápido la devuelve' : 'Interfaz visible'); }
+$('#ring').onclick = (e) => {
+  const k = e.target.closest('[data-lg]')?.dataset.lg;
+  if (!k) return;
+  const keep = k === 'undo' || k === 'redo';
+  if (!keep) setLagoon(false);
+  if (k === 'undo') undo(); else if (k === 'redo') redo();
+  else if (k === 'brush') { selectTool('draw'); togglePanel('brushList'); }
+  else if (k === 'color') togglePanel('colorPanel');
+  else if (k === 'erase') selectTool('erase');
+  else if (k === 'select') selectTool('select');
+  else if (k === 'layers') togglePanel('layersPanel');
+  else if (k === 'clean') setClean(!document.body.classList.contains('clean'));
+};
+function syncTools3d() {
+  const open = !$('#tools3d').hidden;
+  $('#more3d').classList.toggle('on', open);
+}
+$('#more3d').onclick = () => { $('#tools3d').hidden = !$('#tools3d').hidden; syncTools3d(); };
+/** Puck: arrastre horizontal = tamaño, vertical = opacidad (eje dominante); toque = color. */
+function syncPuck() {
+  const t = state.tool, k = colorKey();
+  const size = t in state.size ? state.size[t] : 6, { c, o } = currentColor();
+  const d = clamp(6 + size * 0.75, 6, 50), dot = $('#puck .pdot');
+  Object.assign(dot.style, { width: `${d}px`, height: `${d}px`, background: c, opacity: 0.25 + 0.75 * o, outline: k || selected.size ? '' : '1px dashed var(--dim)' });
+}
+let puck0 = null;
+dragGesture($('#puck'), (dx, dy, st) => {
+  if (!puck0) return;
+  if (!st.axis) st.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+  if (st.axis === 'x' && puck0.sizeKey) {
+    state.size[puck0.sizeKey] = clamp(Math.round((puck0.size + dx / 6) * 2) / 2, 1, 60);
+    syncSize(); toast(`Tamaño ${state.size[puck0.sizeKey]}`);
+  } else if (st.axis === 'y' && puck0.colorKey) {
+    state.opacity[puck0.colorKey] = clamp(Math.round((puck0.o - dy / 250) * 100) / 100, 0.05, 1);
+    updateSwatch(); toast(`Opacidad ${Math.round(state.opacity[puck0.colorKey] * 100)}%`);
+  }
+  syncPuck();
+}, () => {
+  const sk = state.tool in state.size ? state.tool : null, ck = colorKey();
+  puck0 = sk || ck ? { sizeKey: sk, size: sk ? state.size[sk] : 0, colorKey: ck, o: ck ? state.opacity[ck] : 1 } : null;
+  if (!puck0) toast('Elige un pincel para usar el puck');
+}, () => { puck0 = null; saveViewSoon(); }, () => togglePanel('colorPanel'));
 // Cambios de color en vivo: a la herramienta al momento; a la selección, un solo comando al soltar
 let liveColorVal = null;
 function liveColor(c) {

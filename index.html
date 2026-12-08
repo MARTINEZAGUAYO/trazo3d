@@ -49,12 +49,30 @@
   <button data-tool="shape" data-icon="shape" title="Formas: línea, rectángulo, elipse"></button>
   <button data-tool="fill" data-icon="fill" title="Relleno (lazo)"></button>
   <button data-tool="erase" data-icon="erase" title="Borrador / Aspirar"></button>
-  <button data-tool="guide" data-icon="guide" title="Guía 3D: dibujar, doblar, primitivas"></button>
-  <button data-tool="anchor" data-icon="anchor" title="Anclar plano a un trazo"></button>
   <hr>
-  <button id="assist" data-icon="ruler" title="Asistente de formas: corrige a recta/círculo/curva; mantén el lápiz quieto para enderezar"></button>
-  <button id="mirrorBtn" data-icon="sym" title="Espejo X/Y/Z" data-panel="mirrorPanel"></button>
+  <button id="more3d" title="Herramientas 3D: guías, anclar, asistente, espejo">3D</button>
+  <div id="tools3d" hidden>
+    <button data-tool="guide" data-icon="guide" title="Guía 3D: dibujar, doblar, primitivas"></button>
+    <button data-tool="anchor" data-icon="anchor" title="Anclar plano a un trazo"></button>
+    <button id="assist" data-icon="ruler" title="Asistente de formas: corrige a recta/círculo/curva; mantén el lápiz quieto para enderezar"></button>
+    <button id="mirrorBtn" data-icon="sym" title="Espejo X/Y/Z" data-panel="mirrorPanel"></button>
+  </div>
 </aside>
+
+<div id="lagoon">
+  <div id="ring" hidden>
+    <button data-lg="undo" data-icon="undo" title="Deshacer"></button>
+    <button data-lg="redo" data-icon="redo" title="Rehacer"></button>
+    <button data-lg="brush" data-icon="pen" title="Pinceles"></button>
+    <button data-lg="color" data-icon="palette" title="Color y material"></button>
+    <button data-lg="erase" data-icon="erase" title="Borrador"></button>
+    <button data-lg="select" data-icon="select" title="Seleccionar"></button>
+    <button data-lg="layers" data-icon="layers" title="Capas"></button>
+    <button data-lg="clean" data-icon="full" title="Pantalla limpia"></button>
+  </div>
+  <button id="lagoonBtn" title="Menú rápido"><span></span></button>
+</div>
+<button id="puck" title="Puck: arrastra ↔ tamaño, ↕ opacidad · toca para el color"><span class="pdot"></span></button>
 
 <aside id="brushCol" aria-label="Pincel">
   <button id="brushType" title="Tipo de pincel (toca o arrastra arriba/abajo)" data-panel="brushList"></button>

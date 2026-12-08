@@ -127,7 +127,27 @@ input[type=color] { width: 44px; height: 32px; border: 0; padding: 0; background
 
 #recOverlay { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center; padding-top: 20px; }
 #recOverlay span { background: #c0392b; padding: 8px 16px; border-radius: 20px; font-weight: 600; }
-#toast { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: var(--bg); padding: 10px 16px;
+#top #viewFront, #top #viewSide, #top #viewTop { display: none; }
+#more3d { font-weight: 700; font-size: 13px; }
+#tools3d { display: flex; flex-direction: column; gap: 2px; }
+#tools3d[hidden] { display: none; }
+#lagoon { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); width: 0; height: 0; z-index: 4; }
+#lagoonBtn { position: absolute; left: -30px; top: -60px; width: 60px; height: 60px; border-radius: 50%; padding: 0; justify-content: center;
+  background: var(--bg); border: 1px solid var(--line); box-shadow: var(--shadow); }
+#lagoonBtn span { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--fg); }
+#lagoon.open #lagoonBtn span { border-radius: 4px; transform: rotate(45deg) scale(.8); }
+#ring button { position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; padding: 0; justify-content: center;
+  background: var(--bg); border: 1px solid var(--line); box-shadow: var(--shadow); transition: transform .15s; }
+#ring button:active { transform: scale(.9); }
+#puck { position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); width: 64px; height: 64px; z-index: 4;
+  border-radius: 50%; padding: 0; justify-content: center; background: var(--bg); border: 1px solid var(--line); box-shadow: var(--shadow); touch-action: none; }
+#puck .pdot { border-radius: 50%; }
+body.clean #top, body.clean #tools, body.clean #brushCol, body.clean #planeChip, body.clean #viewCube { display: none; }
+#brushes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px; }
+#brushes button { flex-direction: column; align-items: stretch; gap: 2px; padding: 6px; border-radius: 12px; background: var(--field); font-size: 12px; min-height: 0; }
+#brushes button.on { outline: 2px solid var(--acc); background: var(--field); color: var(--fg); }
+#brushes canvas { width: 100%; height: 48px; display: block; }
+#toast { position: fixed; bottom: 92px; left: 50%; transform: translateX(-50%); background: var(--bg); padding: 10px 16px;
   border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 11; }
 #toast.show { opacity: 1; }
 
