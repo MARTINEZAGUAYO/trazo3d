@@ -1863,7 +1863,7 @@ $('#lampY').oninput = (e) => { state.lamp.dy = +e.target.value; lampChanged(); }
 $('#lampTemps').onclick = (e) => { const b = e.target.closest('[data-temp]'); if (b) { state.lamp.temp = b.dataset.temp; lampChanged(); } };
 
 // ---------- Interfaz estilo SketchBook: menú rápido radial, puck, herramientas 3D, pantalla limpia ----------
-const RING_R = 108;
+const RING_R = 126;
 $$('#ring [data-lg]').forEach((b, i, all) => { // semicírculo sobre el botón
   const a = Math.PI * (1 - i / (all.length - 1));
   b.style.left = `${Math.cos(a) * RING_R}px`; b.style.top = `${-30 - Math.sin(a) * RING_R}px`;
@@ -1883,6 +1883,7 @@ $('#ring').onclick = (e) => {
   else if (k === 'select') selectTool('select');
   else if (k === 'layers') togglePanel('layersPanel');
   else if (k === 'clean') setClean(!document.body.classList.contains('clean'));
+  else if (k === 'clear') clearAll();
 };
 function syncTools3d() {
   const open = !$('#tools3d').hidden;
@@ -2051,7 +2052,8 @@ function buildRadialVis() {
   const a = new THREE.Vector3(...MIRROR_AXES[state.mirror.rax]), c = new THREE.Vector3(...state.mirror.c), n = radialN(), L = 5;
   const u = new THREE.Vector3(...(state.mirror.rax === 'y' ? [1, 0, 0] : [0, 1, 0])), pts = [c.clone().addScaledVector(a, -L * 1.4), c.clone().addScaledVector(a, L * 1.4)];
   for (let k = 0; k < n; k++) pts.push(c.clone(), c.clone().addScaledVector(u.clone().applyAxisAngle(a, (2 * Math.PI * k) / n), L));
-  radialVis.geometry.setFromPoints(pts);
+  radialVis.geometry.dispose(); // setFromPoints reutiliza el buffer: con otro número de puntos fallaría
+  radialVis.geometry = new THREE.BufferGeometry().setFromPoints(pts);
 }
 function syncMirror() {
   const M = state.mirror;
@@ -2119,11 +2121,20 @@ function syncSun() {
 }
 $('#grid').onchange = () => updateHelpers();
 $('#fingerDraw').onchange = (e) => { state.fingerDraw = e.target.checked; };
-$('#clearAll').onclick = () => {
+/** Limpiar todo: trazos y guías en un solo paso (se puede deshacer); apaga bombilla, espejo y mandala. */
+function clearAll() {
   const all = allData();
-  closePanels();
-  if (all.length && confirm(`¿Borrar ${all.length} trazos? (se puede deshacer)`)) run(removeMany(all));
-};
+  closePanels(); setLagoon(false);
+  if (!all.length && !guides.length) { toast('Ya está todo limpio'); return; }
+  if (!confirm(`¿Limpiar todo? Se borran ${all.length} trazos y ${guides.length} guías (se puede deshacer).`)) return;
+  const cmds = [...(all.length ? [removeMany(all)] : []), ...[...guides].reverse().map((g) => removeGuideCmd(g))];
+  run({ do: () => cmds.forEach((c) => c.do()), undo: () => [...cmds].reverse().forEach((c) => c.undo()) });
+  Object.assign(state.lamp, { on: false });
+  Object.assign(state.mirror, { on: false, n: 1 });
+  syncLamp(); syncLampUI(); syncMirror(); usePlane();
+  toast('Todo limpio · Deshacer lo recupera');
+}
+$('#clearAll').onclick = clearAll;
 
 // Capas
 function renderLayers() {
