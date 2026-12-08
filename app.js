@@ -552,8 +552,8 @@ const matCache = new Map();
 const selMat = new THREE.MeshBasicMaterial({ color: 0x4da3ff, side: THREE.DoubleSide });
 /** Material por trazo: sin sombra (básico), sombreado (Lambert), luz (HDR → bloom), recorte (color del fondo). */
 function material(d) {
-  const { kind, color, mt, pt } = d, o = d.o ?? 1;
-  const key = [kind, color, o, mt || '', pt ? `${pt.t},${pt.k},${pt.a},${pt.c}` : ''].join('|');
+  const { kind, color, mt, pt, gr } = d, o = d.o ?? 1;
+  const key = [kind, color, o, mt || '', pt ? `${pt.t},${pt.k},${pt.a},${pt.c}` : '', gr ? 'gr' : ''].join('|');
   if (!matCache.has(key)) {
     const c = new THREE.Color(color);
     if (GLOW_KINDS.has(kind)) c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
@@ -563,7 +563,8 @@ function material(d) {
     else m = new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide });
     const op = kind === 'fill' && !mt ? o * 0.85 : o;
     if (op < 1) Object.assign(m, { transparent: true, opacity: op, depthWrite: false });
-    if (pt) addPattern(m, pt);
+    if (gr) m.transparent = true; // el grano deja ver el papel en los bordes de cada poro
+    if (pt || gr) addPattern(m, pt, !!gr);
     matCache.set(key, m);
   }
   return matCache.get(key);
@@ -600,20 +601,32 @@ float patMask(vec2 frag) {
   return m;
 #endif
 }
+// Grano de grafito: diente del papel (ruido de valor ~2 px) + ruido fino por píxel
+float grH(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float grain(vec2 f) {
+  vec2 c = f / patCell * 2.6, i = floor(c), u = fract(c);
+  u = u * u * (3.0 - 2.0 * u);
+  float v = mix(mix(grH(i), grH(i + vec2(1, 0)), u.x), mix(grH(i + vec2(0, 1)), grH(i + vec2(1, 1)), u.x), u.y);
+  return 0.65 * v + 0.35 * grH(floor(f));
+}
 vec3 applyPattern(vec3 col, vec2 frag) {
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   vec3 ink = lum < 0.35 ? mix(col, vec3(1.0), patC) : col * (1.0 - patC);
   return mix(col, ink, patMask(frag) * patK);
 }
 `;
-function addPattern(m, pt) {
-  m.defines = { ...(m.defines || {}), PAT: PAT_ID[pt.t] };
-  const u = { patK: { value: pt.k }, patA: { value: (pt.a * Math.PI) / 180 }, patC: { value: pt.c }, patCell: { value: 7 * renderer.getPixelRatio() } };
+/** Patrón (opcional) y grano de lápiz (opcional) en el fragment shader. */
+function addPattern(m, pt, gr = false) {
+  const id = pt ? PAT_ID[pt.t] : 0;
+  m.defines = { ...(m.defines || {}), PAT: id, ...(gr ? { GRAIN: 1 } : {}) };
+  const u = { patK: { value: pt?.k ?? 0 }, patA: { value: ((pt?.a ?? 0) * Math.PI) / 180 }, patC: { value: pt?.c ?? 0 }, patCell: { value: 7 * renderer.getPixelRatio() } };
+  const code = (pt ? '\n\tgl_FragColor.rgb = applyPattern(gl_FragColor.rgb, gl_FragCoord.xy);' : '')
+    + (gr ? '\n\tfloat gk = grain(gl_FragCoord.xy);\n\tif (gk < 0.3) discard;\n\tgl_FragColor.a *= smoothstep(0.3, 0.75, gk);' : '');
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
-    sh.fragmentShader = PAT_GLSL + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.rgb = applyPattern(gl_FragColor.rgb, gl_FragCoord.xy);');
+    sh.fragmentShader = PAT_GLSL + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + code);
   };
-  m.customProgramCacheKey = () => `pat${PAT_ID[pt.t]}${m.type}`;
+  m.customProgramCacheKey = () => `pat${id}${gr ? 'g' : ''}${m.type}`;
 }
 function fillIndices(d) {
   if (d.t) return { pts: d.pts, idx: d.t };
@@ -954,6 +967,7 @@ stage.addEventListener('pointerdown', (e) => {
     scr: [[e.clientX, e.clientY]], scr0: [e.clientX, e.clientY], mode: null, holdAt: [e.clientX, e.clientY],
     data: { id: uid(), ...strokeStyle('pen', tool === 'fill' ? 'flat' : state.mat[ck], state.pat[ck]), color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
+  if (tool === 'pen' && live.data.kind === 'pen' && live.data.mt !== 'cutout') live.data.gr = 1;
   armHold();
   showSnap(sp);
 }, { capture: true });
@@ -1086,6 +1100,7 @@ function commitLive(l) {
   d.kind = st.kind;
   if (st.mt) d.mt = st.mt;
   if (st.pt) d.pt = st.pt;
+  if (d.kind !== 'pen' || d.mt === 'cutout') delete d.gr;
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
     const curved = activeGuideObj() && curvedFill(l.tool === 'shape' ? l.shapeScr : l.scr, l.wpp);
@@ -1374,8 +1389,9 @@ function syncStyleUI() {
 function restyle(d, patch) {
   const cur = { mat: GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat', pat: d.pt || { ...NO_PATTERN, t: 'none' } };
   const st = strokeStyle(d.kind, patch.mat || cur.mat, { ...cur.pat, ...patch.pat });
-  const { mt: _m, pt: _p, ...rest } = d;
-  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}) };
+  const { mt: _m, pt: _p, gr, ...rest } = d;
+  const keepGr = gr && st.kind === 'pen' && st.mt !== 'cutout';
+  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}), ...(keepGr ? { gr: 1 } : {}) };
 }
 /** Cambia material/patrón de la herramienta, o de la selección (un comando). */
 function applyStyle(patch) {
@@ -1447,6 +1463,13 @@ function drawBrushPreviews() {
       g.beginPath();
       for (let i = 0; i <= N; i++) g.lineTo(...P(i / N));
       g.stroke();
+      if (b === 'pen') { // grano de papel
+        g.globalCompositeOperation = 'destination-out';
+        let seed = 7;
+        const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+        for (let i = 0; i < 1400; i++) { g.globalAlpha = 0.4 + 0.6 * rnd(); g.fillRect(rnd() * cv.width, rnd() * cv.height, 1.5, 1.5); }
+        g.globalCompositeOperation = 'source-over';
+      }
     }
     g.shadowBlur = 0; g.globalAlpha = 1;
   }

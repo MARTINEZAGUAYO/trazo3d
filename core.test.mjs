@@ -356,3 +356,15 @@ test('viewCubeFace: cara → dirección de cámara y plano', () => {
   assert.ok(viewCubeFace('top').dir[1] === 1 && viewCubeFace('top').dir[2] > 0);
   assert.equal(viewCubeFace('nope'), null);
 });
+test('grafito (lápiz): gr=1 ida y vuelta; inválido en relleno, luz, recorte u otro valor', () => {
+  const base = { id: 'a', kind: 'pen', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0]], r: [0.1, 0.1] };
+  const back = deserialize(serialize([{ ...base, gr: 1 }, { ...base, id: 'b', mt: 'shaded', gr: 1 }, { ...base, id: 'c' }], L)).strokes;
+  assert.equal(back[0].gr, 1); assert.equal(back[1].gr, 1); assert.equal(back[2].gr, undefined);
+  for (const bad of [{ gr: 2 }, { gr: true }, { kind: 'glow', gr: 1 }, { mt: 'cutout', gr: 1 }]) {
+    const j = JSON.parse(serialize([base], L)); Object.assign(j.strokes[0], bad);
+    assert.equal(deserialize(JSON.stringify(j)).dropped, 1, JSON.stringify(bad));
+  }
+  const f = JSON.parse(serialize([{ id: 'f', kind: 'fill', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], r: [] }], L));
+  f.strokes[0].gr = 1;
+  assert.equal(deserialize(JSON.stringify(f)).dropped, 1);
+});
