@@ -99,6 +99,17 @@ const planeHandle = new THREE.Group();
   planeHandle.traverse((o) => { o.renderOrder = 12; });
 }
 scene.add(planeHandle);
+// Asa de giro: flecha circular en el plano de la hoja (↔ gira, ↕ inclina; tocar = quitar giro)
+const rotHandle = new THREE.Group();
+{
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.07, 8, 40, Math.PI * 1.5), handleMat);
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.45, 14), handleMat);
+  tip.position.set(0, -0.75, 0); tip.rotation.z = Math.PI / 2;
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), handleMat);
+  rotHandle.add(arc, tip, knob);
+  rotHandle.traverse((o) => { o.renderOrder = 12; });
+}
+scene.add(rotHandle);
 
 // Planos espejo (X rojo, Y verde, Z azul), por el origen
 const MIRROR_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
@@ -402,6 +413,37 @@ stage.addEventListener('pointermove', (e) => {
 }, { capture: true });
 const endPlaneDrag = (e) => { if (planeDrag && e.pointerId === planeDrag.id) { e.stopImmediatePropagation(); planeDrag = null; toast(`Profundidad ${frame.n.dot(state.plane.pivot).toFixed(2)}`); } };
 stage.addEventListener('pointerup', endPlaneDrag, { capture: true });
+let rotDrag = null;
+const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+stage.addEventListener('pointerdown', (e) => {
+  if (!rotHandle.visible || state.activeGuide !== 'plane' || live) return;
+  camera.updateMatrixWorld();
+  const s = screenOf(rotHandle.position);
+  if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 34) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  rotDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw0: state.plane.yaw, tilt0: state.plane.tilt, axis: null };
+  try { stage.setPointerCapture(e.pointerId); } catch { /* sin captura */ }
+}, { capture: true });
+stage.addEventListener('pointermove', (e) => {
+  if (!rotDrag || e.pointerId !== rotDrag.id) return;
+  e.stopImmediatePropagation();
+  const dx = e.clientX - rotDrag.x, dy = e.clientY - rotDrag.y;
+  if (!rotDrag.axis) { if (Math.hypot(dx, dy) < 8) return; rotDrag.axis = Math.abs(dx) >= Math.abs(dy) ? 'yaw' : 'tilt'; }
+  const P = state.plane;
+  if (rotDrag.axis === 'yaw') P.yaw = wrap180(Math.round((rotDrag.yaw0 + dx * 0.5) / 5) * 5);
+  else P.tilt = clamp(Math.round((rotDrag.tilt0 - dy * 0.5) / 5) * 5, -90, 90);
+  P.auto = false;
+  updatePlane();
+  toast(`Giro ${P.yaw}° · Inclinación ${P.tilt}°`);
+}, { capture: true });
+const endRotDrag = (e) => {
+  if (!rotDrag || e.pointerId !== rotDrag.id) return;
+  e.stopImmediatePropagation();
+  if (!rotDrag.axis && e.type === 'pointerup') { Object.assign(state.plane, { yaw: 0, tilt: 0 }); updatePlane(); toast('Giro quitado'); }
+  rotDrag = null;
+};
+stage.addEventListener('pointerup', endRotDrag, { capture: true });
+stage.addEventListener('pointercancel', endRotDrag, { capture: true });
 stage.addEventListener('pointercancel', endPlaneDrag, { capture: true });
 function inPlane(p) {
   const rel = p.clone().sub(state.plane.pivot);
@@ -427,6 +469,9 @@ function placeGrid() {
   planeHandle.position.copy(c).addScaledVector(frame.u, -150 * wpp0).addScaledVector(frame.v, -110 * wpp0);
   planeHandle.quaternion.copy(frame.q);
   planeHandle.scale.setScalar(26 * worldPerPixel(planeHandle.position));
+  rotHandle.position.copy(c).addScaledVector(frame.u, 150 * wpp0).addScaledVector(frame.v, -110 * wpp0);
+  rotHandle.quaternion.copy(frame.q);
+  rotHandle.scale.setScalar(26 * worldPerPixel(rotHandle.position));
 }
 const snapToGrid = (p) => { const [du, dv] = inPlane(p); return fromPlane(Math.round(du / STEP) * STEP, Math.round(dv / STEP) * STEP); };
 function usePlane(key) {
@@ -440,7 +485,7 @@ function usePlane(key) {
 function updateHelpers() {
   const show = $('#grid').checked;
   floorGrid.visible = show && !(state.lamp.on && state.lamp.pos && state.lamp.night);
-  workGrid.visible = sheet.visible = planeHandle.visible = show && state.activeGuide === 'plane';
+  workGrid.visible = sheet.visible = planeHandle.visible = rotHandle.visible = show && state.activeGuide === 'plane';
   groundLine.visible = groundLine.visible && workGrid.visible;
   tintPlane();
   for (const k of 'xyz') { mirrorVis[k].visible = show && state.mirror.on && state.mirror[k]; mirrorVis[k].position.fromArray(state.mirror.c); }
@@ -2014,7 +2059,7 @@ $('#viewCube').onclick = (e) => { const f = viewCubeFace(e.target.closest('[data
 // Mini tutorial (primera vez; también desde el menú)
 const TUT = [
   ['Dibujas sobre una hoja', 'La hoja de color es donde cae tu trazo. Azul = frente, rojo = lado, verde = suelo. En modo Auto cambia sola al girar la vista.'],
-  ['Gira y mueve la hoja', 'Gira con 1 dedo y haz zoom con 2. Arrastra la flecha de la hoja para acercarla o alejarla y dibujar a otra profundidad.'],
+  ['Gira y mueve la hoja', 'Gira con 1 dedo y haz zoom con 2. Arrastra la flecha recta para acercar o alejar la hoja; la flecha circular la gira (↔) o inclina (↕), y tocarla la endereza.'],
   ['Dibuja encima de lo hecho', 'Toca dos veces un trazo con el dedo: la hoja se coloca ahí. El cubo de la esquina te lleva a cada vista.'],
 ];
 let tutStep = 0;
@@ -2223,7 +2268,7 @@ function download(href, name) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-const HELPERS0 = [workGrid, floorGrid, hoverDot, snapDot, tcHelper, sheet, groundLine, planeHandle, ...Object.values(mirrorVis)];
+const HELPERS0 = [workGrid, floorGrid, hoverDot, snapDot, tcHelper, sheet, groundLine, planeHandle, rotHandle, ...Object.values(mirrorVis)];
 let HELPERS = HELPERS0;
 function cleanView(on) {
   if (on) HELPERS = [...HELPERS0, ...[...guideObjs.values()].flatMap((o) => [o.mesh, o.lines, ...(o.edge ? [o.edge] : [])])]; // ayudas de guía, no sus pantallas
