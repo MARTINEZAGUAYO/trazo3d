@@ -172,6 +172,11 @@
     <button data-axis="y" class="ax-y">Y</button>
     <button data-axis="z" class="ax-z">Z</button>
   </div>
+  <div class="ptitle">Mandala (simetría radial)</div>
+  <label>Copias <input id="radialN" type="range" min="1" max="24" step="1" value="1"><output id="radialNOut">No</output></label>
+  <div id="radialAxis" class="chips"><button data-rax="y">Vertical</button><button data-rax="z">Frente</button><button data-rax="x">Lado</button></div>
+  <div class="row"><button id="symCenter">Centro en la vista</button><button id="symOrigin">Centro en el origen</button></div>
+  <div class="help">Con espejo X/Y/Z activo además del mandala se hace un caleidoscopio.</div>
 </div>
 
 <div id="brushList" class="panel" hidden>

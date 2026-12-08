@@ -6,7 +6,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
-  buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
+  buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, radialCopies, rotationAbout, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, lathePatch, startEdge, primitivePatches, transformPatches, patchMesh,
   CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace, SHADE_PATTERNS,
 } from './core.js';
@@ -109,6 +109,10 @@ for (const [k, color] of [['x', 0xff5050], ['y', 0x50ff78], ['z', 0x50a0ff]]) {
   scene.add(m);
   mirrorVis[k] = m;
 }
+// Mandala: eje (línea) y radios de los sectores
+const radialVis = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.55, depthWrite: false }));
+radialVis.visible = false;
+scene.add(radialVis);
 
 // Luces: solo afectan al material «sombreado»
 const hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6);
@@ -186,7 +190,7 @@ const state = {
   tool: 'pen', shape: 'line', shapeFill: false, snapGrid: false, snapPts: true,
   bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
   guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false, inject: false, brush: 'pen', pressure: true, light: true,
-  mirror: { on: false, x: true, y: false, z: false },
+  mirror: { on: false, x: true, y: false, z: false, n: 1, rax: 'y', c: [0, 0, 0] },
   size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
   color: { pen: '#1d1d1f', ink: '#1d1d1f', marker: '#1d1d1f', glow: '#ffb347', shape: '#1d1d1f', fill: '#ffb347' },
   opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
@@ -438,7 +442,8 @@ function updateHelpers() {
   workGrid.visible = sheet.visible = planeHandle.visible = show && state.activeGuide === 'plane';
   groundLine.visible = groundLine.visible && workGrid.visible;
   tintPlane();
-  for (const k of 'xyz') mirrorVis[k].visible = show && state.mirror.on && state.mirror[k];
+  for (const k of 'xyz') { mirrorVis[k].visible = show && state.mirror.on && state.mirror[k]; mirrorVis[k].position.fromArray(state.mirror.c); }
+  radialVis.visible = show && radialN() > 1;
   for (const g of guides) styleGuide(g);
   requestRender();
 }
@@ -865,7 +870,33 @@ function setTcMode(mode) {
 }
 const translation = (v) => new THREE.Matrix4().makeTranslation(v.x, v.y, v.z).elements;
 function selectOnly(list) { selected.clear(); list.forEach((d) => selected.add(d.id)); refreshSelection(); }
-const mirrorPlanes = () => (state.mirror.on ? 'xyz'.split('').filter((k) => state.mirror[k]).map((k) => ({ n: MIRROR_AXES[k], c: 0 })) : []);
+const mirrorPlanes = () => (state.mirror.on ? 'xyz'.split('').filter((k) => state.mirror[k]).map((k) => ({ n: MIRROR_AXES[k], c: dot(MIRROR_AXES[k], state.mirror.c) })) : []);
+const radialN = () => (state.mirror.n > 1 ? state.mirror.n : 1);
+/** Todas las copias simétricas de un trazo: espejos (por el centro) y luego giros del mandala. */
+function symmetryCopies(d) {
+  const base = [d, ...mirrorAll(d, mirrorPlanes(), uid)];
+  const rot = radialN() > 1 ? base.flatMap((b) => radialCopies(b, MIRROR_AXES[state.mirror.rax], state.mirror.c, radialN(), uid)) : [];
+  return [...base.slice(1), ...rot];
+}
+/** Matrices de las copias (para la vista previa en vivo), sin la identidad. */
+function symmetryMatrices() {
+  const planes = mirrorPlanes(), refl = [new THREE.Matrix4()];
+  for (let mask = 1; mask < 1 << planes.length; mask++) {
+    const m = new THREE.Matrix4();
+    planes.forEach((p, k) => {
+      if (!(mask & (1 << k))) return;
+      const [x, y, z] = p.n, c2 = 2 * p.c;
+      m.premultiply(new THREE.Matrix4().set(1 - 2 * x * x, -2 * x * y, -2 * x * z, c2 * x, -2 * x * y, 1 - 2 * y * y, -2 * y * z, c2 * y, -2 * x * z, -2 * y * z, 1 - 2 * z * z, c2 * z, 0, 0, 0, 1));
+    });
+    refl.push(m);
+  }
+  const out = [], n = radialN();
+  for (let k = 0; k < n; k++) {
+    const R = new THREE.Matrix4().fromArray(rotationAbout(MIRROR_AXES[state.mirror.rax], state.mirror.c, (2 * Math.PI * k) / n));
+    refl.forEach((M, i) => { if (k || i) out.push(R.clone().multiply(M)); });
+  }
+  return out;
+}
 $$('#selBar [data-mode]').forEach((b) => (b.onclick = () => setTcMode(b.dataset.mode)));
 $$('#selBar [data-selmode]').forEach((b) => (b.onclick = () => setSelMode(b.dataset.selmode)));
 function setSelMode(m) { state.selMode = m; $$('#selBar [data-selmode]').forEach((b) => b.classList.toggle('on', b.dataset.selmode === m)); }
@@ -1079,6 +1110,7 @@ const finish = (e, cancel) => {
   clearTimeout(holdTimer);
   showSnap(null);
   if (l.mesh) { l.mesh.parent.remove(l.mesh); l.mesh.geometry.dispose(); }
+  if (l.ghosts) l.ghosts.parent.remove(l.ghosts);
   if (!cancel) {
     if (l.guide) ({ bend: finishGuideBend, lathe: finishGuideLathe }[state.guideMode] || finishGuideDraw)(l);
     else commitLive(l);
@@ -1181,13 +1213,21 @@ function commitLive(l) {
       if (!fillIndices(d)) { toast('Relleno demasiado pequeño o inválido'); return; }
     }
   } else if (l.tool === 'ink') d.r = taper(d.r);
-  run(addMany([d, ...mirrorAll(d, mirrorPlanes(), uid)]));
+  run(addMany([d, ...symmetryCopies(d)]));
 }
 function refreshLive() {
   live.dirty = false;
   const g = geometry(live.data);
   if (live.mesh) { live.mesh.geometry.dispose(); live.mesh.geometry = g; }
   else { live.mesh = new THREE.Mesh(g, matFor(live.data)); live.mesh.castShadow = live.mesh.receiveShadow = live.data.mt === 'shaded'; strokeRoot.add(live.mesh); }
+  if (!live.guide) { // copias simétricas en vivo (comparten geometría)
+    if (!live.ghosts) {
+      live.ghosts = new THREE.Group();
+      for (const M of symmetryMatrices()) { const gm = new THREE.Mesh(g, live.mesh.material); gm.matrixAutoUpdate = false; gm.matrix.copy(M); live.ghosts.add(gm); }
+      strokeRoot.add(live.ghosts);
+    }
+    for (const gm of live.ghosts.children) gm.geometry = g;
+  }
   requestRender();
 }
 
@@ -1888,10 +1928,27 @@ $('#snapGrid').onchange = (e) => { state.snapGrid = e.target.checked; };
 $('#assist').onclick = (e) => { state.assist = !state.assist; e.currentTarget.classList.toggle('on', state.assist); toast(state.assist ? 'Asistente de formas activado' : 'Asistente desactivado'); };
 $('#mirrorOn').onchange = (e) => { state.mirror.on = e.target.checked; syncMirror(); };
 $$('#mirrorPanel [data-axis]').forEach((b) => (b.onclick = () => { state.mirror[b.dataset.axis] = !state.mirror[b.dataset.axis]; state.mirror.on = true; syncMirror(); }));
+$('#radialN').oninput = (e) => { state.mirror.n = +e.target.value; syncMirror(); };
+$('#radialAxis').onclick = (e) => { const b = e.target.closest('[data-rax]'); if (b) { state.mirror.rax = b.dataset.rax; syncMirror(); } };
+$('#symCenter').onclick = () => { state.mirror.c = controls.target.toArray().map((x) => Math.round(x / STEP) * STEP); syncMirror(); toast('Centro de simetría en el centro de la vista'); };
+$('#symOrigin').onclick = () => { state.mirror.c = [0, 0, 0]; syncMirror(); };
+function buildRadialVis() {
+  const a = new THREE.Vector3(...MIRROR_AXES[state.mirror.rax]), c = new THREE.Vector3(...state.mirror.c), n = radialN(), L = 5;
+  const u = new THREE.Vector3(...(state.mirror.rax === 'y' ? [1, 0, 0] : [0, 1, 0])), pts = [c.clone().addScaledVector(a, -L * 1.4), c.clone().addScaledVector(a, L * 1.4)];
+  for (let k = 0; k < n; k++) pts.push(c.clone(), c.clone().addScaledVector(u.clone().applyAxisAngle(a, (2 * Math.PI * k) / n), L));
+  radialVis.geometry.setFromPoints(pts);
+}
 function syncMirror() {
+  const M = state.mirror;
+  M.n = Number.isInteger(M.n) ? clamp(M.n, 1, 24) : 1;
+  if (!(M.rax in MIRROR_AXES)) M.rax = 'y';
+  if (!(Array.isArray(M.c) && M.c.length === 3 && M.c.every(Number.isFinite))) M.c = [0, 0, 0];
+  $('#radialN').value = M.n; $('#radialNOut').value = M.n > 1 ? M.n : 'No';
+  $$('#radialAxis [data-rax]').forEach((b) => b.classList.toggle('on', b.dataset.rax === M.rax));
+  buildRadialVis();
   $('#mirrorOn').checked = state.mirror.on;
   $$('#mirrorPanel [data-axis]').forEach((b) => b.classList.toggle('on', state.mirror[b.dataset.axis]));
-  $('#mirrorBtn').classList.toggle('on', state.mirror.on && 'xyz'.split('').some((k) => state.mirror[k]));
+  $('#mirrorBtn').classList.toggle('on', (state.mirror.on && 'xyz'.split('').some((k) => state.mirror[k])) || radialN() > 1);
   updateHelpers();
   saveViewSoon();
 }

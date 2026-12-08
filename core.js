@@ -290,6 +290,22 @@ export function mirrorAll(d, planes, newId) {
   return out;
 }
 
+/** Matriz 4×4 (column-major) de giro `ang` alrededor del eje {c, a}. pre: a unitario. */
+export function rotationAbout(a, c, ang) {
+  if (Math.abs(Math.hypot(...a) - 1) > 1e-9) throw new Error('rotationAbout: eje no unitario');
+  const [x, y, z] = a, co = Math.cos(ang), si = Math.sin(ang), t = 1 - co;
+  const R = [t * x * x + co, t * x * y + si * z, t * x * z - si * y, t * x * y - si * z, t * y * y + co, t * y * z + si * x, t * x * z + si * y, t * y * z - si * x, t * z * z + co];
+  const m = [R[0], R[1], R[2], 0, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, 0, 0, 0, 1];
+  for (let k = 0; k < 3; k++) m[12 + k] = c[k] - (R[k] * c[0] + R[3 + k] * c[1] + R[6 + k] * c[2]);
+  return m;
+}
+/** Simetría radial (mandala): n-1 copias giradas 2πk/n alrededor del eje {c, a}. */
+export function radialCopies(d, a, c, n, newId) {
+  const out = [];
+  for (let k = 1; k < Math.round(n); k++) out.push(transformStroke(d, rotationAbout(a, c, (2 * Math.PI * k) / Math.round(n)), newId()));
+  return out;
+}
+
 // ---- Guías 3D: parches en rejilla {rows, cols, pos:[x,y,z,...]} (fila i, columna j → índice i*cols+j) ----
 const P = (patch, i, j) => { const o = (i * patch.cols + j) * 3; return [patch.pos[o], patch.pos[o + 1], patch.pos[o + 2]]; };
 export const patchPoint = P;

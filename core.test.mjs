@@ -416,3 +416,23 @@ test('pantalla de guía: sh ida y vuelta; inválida descarta la guía; patchMesh
   assert.deepEqual([m.uvs[0], m.uvs[1]], [0, 0]);
   assert.deepEqual([...m.uvs.slice(-2)], [1, 1]);
 });
+import { radialCopies } from './core.js';
+test('radialCopies: n-1 copias giradas alrededor del eje por el centro; radios y alturas iguales; n=1 → []', () => {
+  const d = { id: 'a', kind: 'pen', color: '#112233', o: 1, layer: 'l1', n: [0, 0, 1], pts: [[3, 1, 2], [4, 2, 2]], r: [0.1, 0.2] };
+  let k = 0;
+  const cs = radialCopies(d, [0, 1, 0], [1, 0, 2], 5, () => `c${k++}`);
+  assert.equal(cs.length, 4);
+  assert.deepEqual(cs.map((c) => c.id), ['c0', 'c1', 'c2', 'c3']);
+  const ang = [];
+  for (const c of cs) {
+    c.pts.forEach((p, i) => {
+      assert.ok(near(Math.hypot(p[0] - 1, p[2] - 2), Math.hypot(d.pts[i][0] - 1, d.pts[i][2] - 2)));
+      assert.ok(near(p[1], d.pts[i][1]));
+    });
+    assert.deepEqual(c.r, d.r);
+    ang.push(Math.atan2(c.pts[0][2] - 2, c.pts[0][0] - 1));
+  }
+  for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) assert.ok(Math.abs(Math.cos(ang[i] - ang[j]) - 1) > 1e-3);
+  assert.deepEqual(radialCopies(d, [0, 1, 0], [0, 0, 0], 1, () => 'x'), []);
+  assert.throws(() => radialCopies(d, [0, 2, 0], [0, 0, 0], 4, () => 'x'));
+});
