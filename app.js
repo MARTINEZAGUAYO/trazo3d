@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, radialCopies, rotationAbout, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, lathePatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace, SHADE_PATTERNS,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace, SHADE_PATTERNS, SHADE_MATERIALS,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -34,6 +34,7 @@ const ICONS = {
   magnet: 'M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4', drop: 'M14 4l6 6-2 2-6-6z M12 8l-8 8v4h4l8-8',
   pressure: 'M3 18c3 0 4-2 6-6s3-6 5-6 3 3 4 6 2 6 3 6 M3 21h18', inject: 'M18 3l3 3 M16 5l3 3 M17.5 6.5l-9 9 M7 13l4 4 M8.5 15.5L4 20',
   presets: 'M5 4h14v16l-7-4-7 4z',
+  oil: 'M4 20c3 0 5-1 5-4l9-9-3-3-9 9c-3 0-2 4-2 7z M14 4l6 6', water: 'M12 3c3 4 5 7 5 10a5 5 0 0 1-10 0c0-3 2-6 5-10z M9.5 14a2.5 2.5 0 0 0 2.5 2.5',
   bulb: 'M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z',
   full: 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5', palette: 'M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2 1.5-2H18a3 3 0 0 0 3-3c0-6-4-11-9-11z M7.5 11.5h.01 M10 7.5h.01 M15 7.5h.01',
 };
@@ -185,17 +186,17 @@ const tcHelper = tc.getHelper();
 scene.add(tcHelper);
 
 // ---------- Estado ----------
-const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'glow', 'shape', 'fill']);
+const DRAW_TOOLS = new Set(['pen', 'ink', 'marker', 'oil', 'water', 'glow', 'shape', 'fill']);
 const state = {
   tool: 'pen', shape: 'line', shapeFill: false, snapGrid: false, snapPts: true,
   bloom: true, fingerDraw: false, ortho: false, assist: false, eraseMode: 'partial', selMode: 'add', tcSnap: false,
   guideMode: 'draw', segs: 12, activeGuide: 'plane', stab: 0.4, eyedrop: false, inject: false, brush: 'pen', pressure: true, light: true,
   mirror: { on: false, x: true, y: false, z: false, n: 1, rax: 'y', c: [0, 0, 0] },
-  size: { pen: 3, ink: 4, marker: 6, glow: 14, shape: 3, erase: 14 },
-  color: { pen: '#1d1d1f', ink: '#1d1d1f', marker: '#1d1d1f', glow: '#ffb347', shape: '#1d1d1f', fill: '#ffb347' },
-  opacity: { pen: 1, ink: 1, marker: 1, glow: 1, shape: 1, fill: 1 },
-  mat: { pen: 'flat', ink: 'flat', marker: 'flat', glow: 'glow', shape: 'flat', fill: 'flat' },
-  pat: { pen: { ...NO_PATTERN }, ink: { ...NO_PATTERN }, marker: { ...NO_PATTERN }, glow: { ...NO_PATTERN }, shape: { ...NO_PATTERN }, fill: { ...NO_PATTERN } },
+  size: { pen: 3, ink: 4, marker: 6, oil: 12, water: 14, glow: 14, shape: 3, erase: 14 },
+  color: { pen: '#1d1d1f', ink: '#1d1d1f', marker: '#1d1d1f', oil: '#c0392b', water: '#3d7fd9', glow: '#ffb347', shape: '#1d1d1f', fill: '#ffb347' },
+  opacity: { pen: 1, ink: 1, marker: 1, oil: 1, water: 0.8, glow: 1, shape: 1, fill: 1 },
+  mat: { pen: 'flat', ink: 'flat', marker: 'flat', oil: 'flat', water: 'flat', glow: 'glow', shape: 'flat', fill: 'flat' },
+  pat: { pen: { ...NO_PATTERN }, ink: { ...NO_PATTERN }, marker: { ...NO_PATTERN }, oil: { ...NO_PATTERN }, water: { ...NO_PATTERN }, glow: { ...NO_PATTERN }, shape: { ...NO_PATTERN }, fill: { ...NO_PATTERN } },
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion(), auto: true },
   activeLayer: 'l1',
   shadows: true, sun: { az: 35, el: 55 },
@@ -471,8 +472,11 @@ function buildGuideObj(g) {
     sg.computeVertexNormals();
     let tex = shadeTexture(g.sh.p);
     if (tex) { tex = tex.clone(); tex.needsUpdate = true; tex.repeat.set(...shadeRepeat(g.patches[0], g.sh.d)); }
-    const mat = new THREE.MeshLambertMaterial({ color: g.sh.c, side: THREE.DoubleSide, alphaMap: tex, alphaTest: tex ? 0.5 : 0, transparent: g.sh.o < 1, opacity: g.sh.o });
+    let map = g.sh.m && shadeMap(g.sh.m);
+    if (map) { map = map.clone(); map.needsUpdate = true; map.repeat.set(...shadeRepeat(g.patches[0], 6)); }
+    const mat = new THREE.MeshLambertMaterial({ color: g.sh.c, side: THREE.DoubleSide, map, alphaMap: tex, alphaTest: tex ? 0.5 : 0, transparent: g.sh.o < 1, opacity: g.sh.o, depthWrite: g.sh.o >= 1 });
     shade = new THREE.Mesh(sg, mat);
+    shade.userData.gid = g.id;
     shade.castShadow = shade.receiveShadow = true;
     holder.add(shade);
   }
@@ -510,7 +514,7 @@ function removeGuideObj(id) {
   o.mesh.geometry.dispose();
   o.lines.geometry.dispose();
   o.edge?.geometry.dispose();
-  if (o.shade) { o.shade.geometry.dispose(); o.shade.material.alphaMap?.dispose(); o.shade.material.dispose(); }
+  if (o.shade) { o.shade.geometry.dispose(); o.shade.material.alphaMap?.dispose(); o.shade.material.map?.dispose(); o.shade.material.dispose(); }
   guideObjs.delete(id);
 }
 const guidePatchesWorld = (g) => transformPatches(g.patches, g.m);
@@ -612,8 +616,8 @@ const matCache = new Map();
 const selMat = new THREE.MeshBasicMaterial({ color: 0x4da3ff, side: THREE.DoubleSide });
 /** Material por trazo: sin sombra (básico), sombreado (Lambert), luz (HDR → bloom), recorte (color del fondo). */
 function material(d) {
-  const { kind, color, mt, pt, gr } = d, o = d.o ?? 1;
-  const key = [kind, color, o, mt || '', pt ? `${pt.t},${pt.k},${pt.a},${pt.c}` : '', gr ? 'gr' : ''].join('|');
+  const { kind, color, mt, pt, gr, pb } = d, o = d.o ?? 1;
+  const key = [kind, color, o, mt || '', pt ? `${pt.t},${pt.k},${pt.a},${pt.c}` : '', gr ? 'gr' : '', pb || ''].join('|');
   if (!matCache.has(key)) {
     const c = new THREE.Color(color);
     if (GLOW_KINDS.has(kind)) c.multiplyScalar(2.6); // >1 → solo las luces superan el umbral del bloom
@@ -624,7 +628,8 @@ function material(d) {
     const op = kind === 'fill' && !mt ? o * 0.85 : o;
     if (op < 1) Object.assign(m, { transparent: true, opacity: op, depthWrite: false });
     if (gr) m.transparent = true; // el grano deja ver el papel en los bordes de cada poro
-    if (pt || gr) addPattern(m, pt, !!gr);
+    if (pb === 'water') Object.assign(m, { transparent: true, depthWrite: false }); // veladuras: las capas se suman
+    if (pt || gr || pb) addPattern(m, pt, !!gr, pb);
     matCache.set(key, m);
   }
   return matCache.get(key);
@@ -676,19 +681,38 @@ vec3 applyPattern(vec3 col, vec2 frag) {
 }
 `;
 /** Patrón (opcional) y grano de lápiz (opcional) en el fragment shader. */
-function addPattern(m, pt, gr = false) {
+// Pinceles pintados: óleo (cerdas a lo largo del trazo, con aUv = [longitud, vuelta]) y acuarela (manchas y granulado en pantalla)
+const PB_GLSL = `
+float pbH(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+float pbN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(pbH(i), pbH(i + vec2(1, 0)), f.x), mix(pbH(i + vec2(0, 1)), pbH(i + vec2(1, 1)), f.x), f.y); }
+`;
+const PB_CODE = {
+  oil: `
+\tfloat br = pbN(vec2(vPbUv.x * 0.5, vPbUv.y * 14.0)) * 0.6 + pbN(vec2(vPbUv.x * 1.5, vPbUv.y * 32.0)) * 0.4;
+\tif (br < 0.2 + 0.15 * pbN(vec2(vPbUv.x * 0.25, 3.0))) discard; // pincel seco: huecos entre cerdas
+\tgl_FragColor.rgb *= 0.55 + 0.75 * br;`,
+  water: `
+\tfloat wm = pbN(gl_FragCoord.xy / (22.0 * patCell / 7.0)) * 0.6 + pbN(gl_FragCoord.xy / (6.0 * patCell / 7.0)) * 0.4;
+\tfloat gn = pbH(floor(gl_FragCoord.xy / 2.0)); // granulado del pigmento
+\tgl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * 0.55, smoothstep(0.4, 0.95, wm) * 0.8 + 0.12 * gn);
+\tgl_FragColor.a *= 0.3 + 0.55 * wm;`,
+};
+function addPattern(m, pt, gr = false, pb = null) {
   const id = pt ? PAT_ID[pt.t] : 0;
   m.defines = { ...(m.defines || {}), PAT: id, ...(gr ? { GRAIN: 1 } : {}) };
   const u = { patK: { value: pt?.k ?? 0 }, patA: { value: ((pt?.a ?? 0) * Math.PI) / 180 }, patC: { value: pt?.c ?? 0 }, patCell: { value: 7 * renderer.getPixelRatio() } };
   const code = (pt ? '\n\tgl_FragColor.rgb = applyPattern(gl_FragColor.rgb, gl_FragCoord.xy);' : '')
     // presión suave → más poros y más claro; fuerte → grafito denso
-    + (gr ? '\n\tfloat gk = grain(gl_FragCoord.xy), gth = mix(0.62, 0.22, vDark);\n\tif (gk < gth) discard;\n\tgl_FragColor.a *= smoothstep(gth, gth + 0.4, gk) * mix(0.4, 1.0, vDark);' : '');
+    + (gr ? '\n\tfloat gk = grain(gl_FragCoord.xy), gth = mix(0.62, 0.22, vDark);\n\tif (gk < gth) discard;\n\tgl_FragColor.a *= smoothstep(gth, gth + 0.4, gk) * mix(0.4, 1.0, vDark);' : '')
+    + (pb ? PB_CODE[pb] : '');
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
-    sh.fragmentShader = PAT_GLSL + (gr ? 'varying float vDark;\n' : '') + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + code);
+    sh.fragmentShader = PAT_GLSL + PB_GLSL + (gr ? 'varying float vDark;\n' : '') + (pb === 'oil' ? 'varying vec2 vPbUv;\n' : '') + sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>' + code);
     if (gr) sh.vertexShader = 'attribute float aDark;\nvarying float vDark;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvDark = aDark;');
+    if (pb === 'oil') sh.vertexShader = 'attribute vec2 aPbUv;\nvarying vec2 vPbUv;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvPbUv = aPbUv;');
   };
-  m.customProgramCacheKey = () => `pat${id}${gr ? 'g' : ''}${m.type}`;
+  m.customProgramCacheKey = () => `pat${id}${gr ? 'g' : ''}${pb || ''}${m.type}`;
 }
 function fillIndices(d) {
   if (d.t) return { pts: d.pts, idx: d.t };
@@ -726,6 +750,18 @@ function pencilDark(d, nv) {
   }
   return out;
 }
+/** Óleo: [longitud recorrida / grosor, fracción de vuelta] por vértice (orden de buildTube, 6 lados, 2 anillos de tapa). */
+function oilUv(d, nv) {
+  const segs = 6, CAP = 2, pts = d.pts.length === 1 ? [d.pts[0], d.pts[0]] : d.pts, N = pts.length;
+  const rAvg = d.r.reduce((a, x) => a + x, 0) / d.r.length || 1, L = [0];
+  for (let i = 1; i < N; i++) L.push(L[i - 1] + dist(pts[i], pts[i - 1]) / (rAvg * 4));
+  const out = new Float32Array(nv * 2), tip0 = (N + 2 * CAP) * segs;
+  for (let v = 0; v < nv; v++) {
+    const i = v < N * segs ? Math.floor(v / segs) : v === tip0 ? 0 : v === tip0 + 1 ? N - 1 : v < (N + CAP) * segs ? 0 : N - 1;
+    out[v * 2] = L[i]; out[v * 2 + 1] = v >= tip0 ? 0 : (v % segs) / segs;
+  }
+  return out;
+}
 function geometry(d) {
   const g = new THREE.BufferGeometry();
   if (FILL_KINDS.has(d.kind)) {
@@ -737,6 +773,7 @@ function geometry(d) {
     g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     g.setIndex(new THREE.BufferAttribute(indices, 1));
     if (d.gr) g.setAttribute('aDark', new THREE.BufferAttribute(pencilDark(d, positions.length / 3), 1));
+    if (d.pb === 'oil') g.setAttribute('aPbUv', new THREE.BufferAttribute(oilUv(d, positions.length / 3), 2));
   }
   if (d.mt === 'shaded') g.computeVertexNormals();
   g.computeBoundingSphere();
@@ -1024,7 +1061,7 @@ function shapePoint(e) {
 }
 const PRESSURE = {
   pen: (p) => PEN_W0 + (1 - PEN_W0) * Math.pow(p, 0.8), glow: (p) => 0.15 + 0.85 * Math.pow(p, 0.8),
-  ink: (p) => 0.05 + 0.95 * Math.pow(p, 1.5), marker: () => 1, shape: () => 1, fill: () => 0.4,
+  ink: (p) => 0.05 + 0.95 * Math.pow(p, 1.5), marker: () => 1, oil: (p) => 0.35 + 0.65 * p, water: (p) => 0.4 + 0.6 * p, shape: () => 1, fill: () => 0.4,
 };
 const pressureOf = (e, tool) => (e.pointerType === 'pen' && state.pressure ? PRESSURE[tool](Math.max(e.pressure, 0.05)) : (tool === 'marker' || tool === 'shape' ? 1 : tool === 'fill' ? 0.4 : tool === 'pen' ? 0.8 : 0.6));
 const sizeOf = (tool) => state.size[tool] ?? 2;
@@ -1069,6 +1106,7 @@ stage.addEventListener('pointerdown', (e) => {
     data: { id: uid(), ...strokeStyle('pen', tool === 'fill' ? 'flat' : state.mat[ck], state.pat[ck]), color: state.color[ck], o: state.opacity[ck], layer: state.activeLayer, n: s.n.toArray(), pts: [a], r: [r0] },
   };
   if (tool === 'pen' && live.data.kind === 'pen' && live.data.mt !== 'cutout') Object.assign(live.data, { gr: 1, rn: (sizeOf(tool) / 2) * wpp });
+  if ((tool === 'oil' || tool === 'water') && live.data.kind === 'pen' && live.data.mt !== 'cutout') live.data.pb = tool;
   armHold();
   showSnap(sp);
 }, { capture: true });
@@ -1203,7 +1241,7 @@ function commitLive(l) {
   d.kind = st.kind;
   if (st.mt) d.mt = st.mt;
   if (st.pt) d.pt = st.pt;
-  if (d.kind !== 'pen' || d.mt === 'cutout') { delete d.gr; delete d.rn; }
+  if (d.kind !== 'pen' || d.mt === 'cutout') { delete d.gr; delete d.rn; delete d.pb; }
   if (FILL_KINDS.has(d.kind)) {
     d.r = [];
     const curved = activeGuideObj() && curvedFill(l.tool === 'shape' ? l.shapeScr : l.scr, l.wpp);
@@ -1288,7 +1326,7 @@ function eyedropAt(e) {
   if (!hit) { toast('No hay trazo ahí'); return; }
   const d = strokes.get(hit.id).data;
   if (inject && !FILL_KINDS.has(d.kind)) {
-    const brush = d.kind === 'glow' ? 'glow' : state.brush === 'glow' ? 'pen' : state.brush;
+    const brush = d.kind === 'glow' ? 'glow' : d.pb || (d.gr ? 'pen' : state.brush === 'glow' ? 'pen' : state.brush);
     const rAvg = d.r.reduce((a, x) => a + x, 0) / d.r.length;
     state.size[brush] = clamp(Math.round(((2 * rAvg) / worldPerPixel(hit.point)) * 2) / 2, 1, 60);
     state.color[brush] = d.color; state.opacity[brush] = d.o ?? 1;
@@ -1445,7 +1483,7 @@ function selectTool(t) {
   hoverDot.visible = snapDot.visible = false;
   refreshSelection();
 }
-const BRUSH_INFO = { pen: ['pen', 'Lápiz'], ink: ['ink', 'Tinta'], marker: ['marker', 'Rotulador'], glow: ['glow', 'Luz'] };
+const BRUSH_INFO = { pen: ['pen', 'Lápiz'], ink: ['ink', 'Tinta'], marker: ['marker', 'Rotulador'], oil: ['oil', 'Óleo'], water: ['water', 'Acuarela'], glow: ['glow', 'Luz'] };
 function syncSize() {
   const t = state.tool, on = t in state.size;
   syncPuck();
@@ -1501,9 +1539,9 @@ function syncStyleUI() {
 function restyle(d, patch) {
   const cur = { mat: GLOW_KINDS.has(d.kind) ? 'glow' : d.mt || 'flat', pat: d.pt || { ...NO_PATTERN, t: 'none' } };
   const st = strokeStyle(d.kind, patch.mat || cur.mat, { ...cur.pat, ...patch.pat });
-  const { mt: _m, pt: _p, gr, rn, ...rest } = d;
-  const keepGr = gr && st.kind === 'pen' && st.mt !== 'cutout';
-  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}), ...(keepGr ? { gr: 1, ...(rn ? { rn } : {}) } : {}) };
+  const { mt: _m, pt: _p, gr, rn, pb, ...rest } = d;
+  const keep = st.kind === 'pen' && st.mt !== 'cutout';
+  return { ...rest, kind: st.kind, ...(st.mt ? { mt: st.mt } : {}), ...(st.pt ? { pt: st.pt } : {}), ...(keep && gr ? { gr: 1, ...(rn ? { rn } : {}) } : {}), ...(keep && pb ? { pb } : {}) };
 }
 /** Cambia material/patrón de la herramienta, o de la selección (un comando). */
 function applyStyle(patch) {
@@ -1563,7 +1601,20 @@ function drawBrushPreviews() {
     g.lineCap = 'round'; g.strokeStyle = col; g.fillStyle = col;
     if (b === 'glow') { g.shadowColor = col; g.shadowBlur = 14; }
     g.globalAlpha = b === 'marker' ? 0.55 : state.opacity[b];
-    if (b === 'ink') { // trazo con presión: fino-grueso-fino
+    if (b === 'oil' || b === 'water') {
+      let seed = b === 'oil' ? 3 : 5;
+      const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      g.lineWidth = w; g.globalAlpha = b === 'water' ? 0.35 : 1;
+      const pass = (off, lw) => { g.lineWidth = lw; g.beginPath(); for (let i = 0; i <= N; i++) { const [x, y] = P(i / N); g.lineTo(x, y + off); } g.stroke(); };
+      if (b === 'water') { for (let k = 0; k < 3; k++) pass((rnd() - 0.5) * 6, w * (0.7 + 0.5 * rnd())); }
+      else {
+        pass(0, w);
+        for (let k = 0; k < 14; k++) { // cerdas claras y oscuras
+          g.strokeStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.25)';
+          pass((rnd() - 0.5) * w * 0.9, 1 + rnd() * 1.5);
+        }
+      }
+    } else if (b === 'ink') { // trazo con presión: fino-grueso-fino
       for (let i = 0; i < N; i++) {
         const t = i / N, [x0, y0] = P(t), [x1, y1] = P((i + 1) / N);
         g.lineWidth = Math.max(1, w * Math.sin(Math.PI * (t + 0.5 / N)));
@@ -1590,7 +1641,7 @@ $('#brushes').onclick = (e) => { const b = e.target.closest('[data-brush]'); if 
 // Arrastrar el icono del pincel arriba/abajo cambia de pincel; un toque abre la lista
 dragGesture($('#brushType'), (dx, dy, st) => {
   const step = Math.trunc(-dy / 28);
-  if (step !== st.applied) { const i = BRUSHES.indexOf(st.start); setBrush(BRUSHES[(((i + step) % 4) + 4) % 4]); st.applied = step; }
+  if (step !== st.applied) { const i = BRUSHES.indexOf(st.start); setBrush(BRUSHES[(((i + step) % BRUSHES.length) + BRUSHES.length) % BRUSHES.length]); st.applied = step; }
 }, (st) => { st.start = state.brush; st.applied = 0; });
 // Color activo: toque → rueda; arrastrar ↔ saturación, ↕ brillo
 dragGesture($('#activeColor'), (dx, dy, st) => {
@@ -1661,6 +1712,58 @@ function shadeRepeat(p, d) {
   return [d, Math.max(1, Math.round((d * Lv) / Math.max(Lu, 1e-9)))];
 }
 const DEF_SHADE = { p: 'holes', d: 12, c: '#f3ead8', o: 1 };
+/** Materiales de pantalla: color base, opacidad y cuánta luz dejan pasar (glow). */
+const SHADE_MAT = {
+  paper: { c: '#f5efe2', o: 1, glow: 0.4 }, fabric: { c: '#e6d9c3', o: 1, glow: 0.3 }, glass: { c: '#d6ecf5', o: 0.35, glow: 0.12 },
+  resin: { c: '#f0b465', o: 0.75, glow: 0.5 }, wood: { c: '#9a6a3f', o: 1, glow: 0 },
+};
+const shadeMapCache = new Map();
+/** Textura de color casi blanca (multiplica al color): fibras de papel, trama de tela, veta de madera. */
+function shadeMap(m) {
+  if (!['paper', 'fabric', 'wood'].includes(m)) return null;
+  if (shadeMapCache.has(m)) return shadeMapCache.get(m);
+  const N = 256, cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const g = cv.getContext('2d'), img = g.createImageData(N, N), d = img.data;
+  let seed = 17;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const ph = Array.from({ length: 6 }, () => rnd() * 6.283);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const u = x / N, v = y / N;
+    let k;
+    if (m === 'wood') { const w = v * 9 + 0.35 * Math.sin(2 * Math.PI * u * 2 + ph[0]) + 0.15 * Math.sin(2 * Math.PI * u * 5 + ph[1]); k = 0.72 + 0.28 * Math.pow(0.5 + 0.5 * Math.sin(w * 6.283), 3) + (rnd() - 0.5) * 0.05; }
+    else if (m === 'fabric') { const tx = Math.sin(2 * Math.PI * u * 48), ty = Math.sin(2 * Math.PI * v * 48); k = 0.84 + 0.08 * (((Math.floor(u * 48) + Math.floor(v * 48)) % 2 ? tx : ty)) + (rnd() - 0.5) * 0.06; }
+    else k = 0.9 + (rnd() - 0.5) * 0.1;
+    const o = (y * N + x) * 4;
+    d[o] = d[o + 1] = d[o + 2] = Math.max(0, Math.min(255, k * 255)); d[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  if (m === 'paper') { // fibras
+    g.strokeStyle = 'rgba(0,0,0,0.06)';
+    for (let i = 0; i < 260; i++) { const x = rnd() * N, y = rnd() * N, a = rnd() * 6.283, l = 4 + rnd() * 14; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  shadeMapCache.set(m, t);
+  return t;
+}
+// Pincel de material: tras elegir uno, tocar otras pantallas las «pinta»
+let matPaint = null;
+function shadeMaterialPatch(m) { return m ? { m, c: SHADE_MAT[m].c, o: SHADE_MAT[m].o } : { m: undefined }; }
+window.addEventListener('pointerdown', (e) => { // en window: antes que el dibujo (captura en #stage)
+  if (!matPaint || !stage.contains(e.target)) return;
+  const shades = [...guideObjs.values()].map((o) => o.shade).filter((s) => s && s.visible !== false);
+  const hit = castXY(e.clientX, e.clientY).intersectObjects(shades, false)[0];
+  if (!hit) { matPaint = null; toast('Pincel de material desactivado'); return; }
+  e.stopImmediatePropagation(); e.preventDefault();
+  const g = guideById(hit.object.userData.gid);
+  if (!g) return;
+  run(shadeCmd(g, { ...g.sh }, { ...g.sh, ...shadeMaterialPatch(matPaint) }));
+  toast(`Pintado de ${SHADE_MAT_NAME[matPaint]}`);
+}, { capture: true });
+const SHADE_MAT_NAME = { paper: 'papel', fabric: 'tela', glass: 'vidrio', resin: 'resina', wood: 'madera' };
 const activeGuideData = () => (state.activeGuide === 'plane' ? null : guideById(state.activeGuide));
 function setSh(g, sh) {
   if (sh) g.sh = { ...sh }; else delete g.sh;
@@ -1683,12 +1786,21 @@ function syncShadeUI() {
   $('#shadeHint').textContent = g ? `Guía: ${g.name}` : 'Activa una guía (por ejemplo un torno) para verla como pantalla';
   $('#shadeOn').checked = !!sh;
   $$('#shadePats [data-sp]').forEach((b) => b.classList.toggle('on', !!sh && b.dataset.sp === sh.p));
+  $$('#shadeMats [data-sm]').forEach((b) => b.classList.toggle('on', !!sh && b.dataset.sm === (sh.m || 'none')));
   $('#shadeD').value = v.d; $('#shadeDOut').value = v.d;
   $('#shadeO').value = v.o; $('#shadeOOut').value = `${Math.round(v.o * 100)}%`;
   $('#shadeC').value = v.c;
 }
 $('#shadeOn').onchange = (e) => editShade(e.target.checked ? {} : null, true);
 $('#shadePats').onclick = (e) => { const b = e.target.closest('[data-sp]'); if (b) editShade({ p: b.dataset.sp }, true); };
+$('#shadeMats').onclick = (e) => {
+  const b = e.target.closest('[data-sm]');
+  if (!b) return;
+  const m = b.dataset.sm === 'none' ? null : b.dataset.sm;
+  if (activeGuideData()) editShade(shadeMaterialPatch(m), true);
+  matPaint = m;
+  if (m) toast(`Pincel de ${SHADE_MAT_NAME[m]}: toca otras pantallas para pintarlas`);
+};
 for (const [id, key] of [['shadeD', 'd'], ['shadeO', 'o'], ['shadeC', 'c']]) {
   $('#' + id).oninput = (e) => editShade({ [key]: key === 'c' ? e.target.value : +e.target.value }, false);
   $('#' + id).onchange = (e) => editShade({ [key]: key === 'c' ? e.target.value : +e.target.value }, true);
@@ -1712,7 +1824,10 @@ function syncLamp() {
   sun.intensity = night ? 0 : 1.8;
   nightFloor.visible = night;
   floorGrid.visible = $('#grid').checked && !night;
-  for (const o of guideObjs.values()) if (o.shade) o.shade.material.emissive.copy(o.shade.material.color).multiply(col).multiplyScalar(on ? 0.22 * L.k : 0);
+  for (const o of guideObjs.values()) if (o.shade) {
+    const gl = SHADE_MAT[guideById(o.shade.userData.gid)?.sh?.m]?.glow ?? 0.22; // cuánta luz deja pasar el material
+    o.shade.material.emissive.copy(o.shade.material.color).multiply(col).multiplyScalar(on ? gl * L.k : 0);
+  }
   shadowDirty = true;
   requestRender();
 }

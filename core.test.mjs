@@ -436,3 +436,25 @@ test('radialCopies: n-1 copias giradas alrededor del eje por el centro; radios y
   assert.deepEqual(radialCopies(d, [0, 1, 0], [0, 0, 0], 1, () => 'x'), []);
   assert.throws(() => radialCopies(d, [0, 2, 0], [0, 0, 0], 4, () => 'x'));
 });
+import { BRUSHES, SHADE_MATERIALS } from './core.js';
+test('pinceles pintados: pb oil/water ida y vuelta; inválido con gr, en relleno, luz o recorte', () => {
+  assert.deepEqual(BRUSHES, ['pen', 'ink', 'marker', 'oil', 'water', 'glow']);
+  const base = { id: 'a', kind: 'pen', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0]], r: [0.1, 0.1] };
+  const back = deserialize(serialize([{ ...base, pb: 'oil' }, { ...base, id: 'b', pb: 'water', mt: 'shaded' }], L)).strokes;
+  assert.equal(back[0].pb, 'oil'); assert.equal(back[1].pb, 'water');
+  for (const bad of [{ pb: 'chalk' }, { pb: 'oil', gr: 1 }, { pb: 'oil', mt: 'cutout' }, { kind: 'glow', pb: 'water' }]) {
+    const j = JSON.parse(serialize([base], L)); Object.assign(j.strokes[0], bad);
+    assert.equal(deserialize(JSON.stringify(j)).dropped, 1, JSON.stringify(bad));
+  }
+  const f = JSON.parse(serialize([{ id: 'f', kind: 'fill', color: '#112233', o: 1, layer: 'l1', n: Z, pts: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], r: [] }], L));
+  f.strokes[0].pb = 'oil';
+  assert.equal(deserialize(JSON.stringify(f)).dropped, 1);
+});
+test('material de pantalla: m opcional ida y vuelta; desconocido descarta', () => {
+  assert.deepEqual(SHADE_MATERIALS, ['paper', 'fabric', 'glass', 'resin', 'wood']);
+  const g = { id: 'g1', name: 'T', m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], opacity: 0.14, visible: true,
+    patches: [lathePatch([[1, 0, 0], [1, 1, 0]], [0, 0, 0], [0, 1, 0], 8)], sh: { p: 'plain', d: 12, c: '#ffffff', o: 1, m: 'glass' } };
+  assert.equal(deserialize(serialize([], L, [g])).guides[0].sh.m, 'glass');
+  assert.ok(validShade({ p: 'plain', d: 12, c: '#ffffff', o: 1 }));
+  assert.ok(!validShade({ p: 'plain', d: 12, c: '#ffffff', o: 1, m: 'steel' }));
+});

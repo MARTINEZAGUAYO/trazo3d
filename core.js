@@ -433,7 +433,7 @@ export function serialize(strokes, layers, guides = []) {
     layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
     guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, ...(g.sh ? { sh: { ...g.sh } } : {}), m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.map(q) })) })),
-    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}), ...(s.gr ? { gr: 1 } : {}), ...(s.rn ? { rn: q(s.rn) } : {}) })),
+    strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}), ...(s.gr ? { gr: 1 } : {}), ...(s.rn ? { rn: q(s.rn) } : {}), ...(s.pb ? { pb: s.pb } : {}) })),
   });
 }
 
@@ -445,6 +445,7 @@ function validStroke(s) {
   if (!validStyle(s.kind, s.mt, s.pt)) return false;
   if (s.gr !== undefined && !(s.gr === 1 && s.kind === 'pen' && s.mt !== 'cutout')) return false; // grano de grafito (lápiz)
   if (s.rn !== undefined && !(s.gr === 1 && isNum(s.rn) && s.rn > 0)) return false; // radio nominal del lápiz
+  if (s.pb !== undefined && !(PAINT_BRUSHES.includes(s.pb) && s.kind === 'pen' && s.mt !== 'cutout' && s.gr === undefined)) return false; // pincel pintado
   if (TUBE_KINDS.has(s.kind)) return s.r.length >= 1 && s.p.length === s.r.length * 3 && s.r.every((x) => isNum(x) && x > 0);
   if (FILL_KINDS.has(s.kind)) {
     if (s.t !== undefined && !(Array.isArray(s.t) && s.t.length >= 3 && s.t.length % 3 === 0 && s.t.every((i) => Number.isInteger(i) && i >= 0 && i < s.p.length / 3))) return false;
@@ -454,8 +455,11 @@ function validStroke(s) {
 }
 /** Pantalla: la guía se ve como pieza sólida calada. p: patrón, d: repeticiones por vuelta, c: color, o: opacidad. */
 export const SHADE_PATTERNS = ['plain', 'holes', 'slots', 'diamond', 'voronoi', 'waves'];
+export const SHADE_MATERIALS = ['paper', 'fabric', 'glass', 'resin', 'wood'];
+export const PAINT_BRUSHES = ['oil', 'water'];
 export const validShade = (sh) => !!sh && SHADE_PATTERNS.includes(sh.p) && isNum(sh.d) && sh.d >= 1 && sh.d <= 64
-  && typeof sh.c === 'string' && /^#[0-9a-f]{6}$/i.test(sh.c) && isNum(sh.o) && sh.o > 0 && sh.o <= 1;
+  && typeof sh.c === 'string' && /^#[0-9a-f]{6}$/i.test(sh.c) && isNum(sh.o) && sh.o > 0 && sh.o <= 1
+  && (sh.m === undefined || SHADE_MATERIALS.includes(sh.m));
 function validGuide(g) {
   if (g && g.sh !== undefined && !validShade(g.sh)) return false;
   if (!g || typeof g.id !== 'string' || typeof g.name !== 'string' || !Array.isArray(g.m) || g.m.length !== 16 || !g.m.every(isNum)) return false;
@@ -484,7 +488,7 @@ export function deserialize(text) {
     if (!layers.some((l) => l.id === layer)) { if (d.version >= 2) reassigned++; layer = layers[0].id; }
     const pts = [];
     for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
-    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice(), ...(s.t ? { t: s.t.slice() } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}), ...(s.gr ? { gr: 1 } : {}), ...(s.rn ? { rn: s.rn } : {}) });
+    strokes.push({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer, n, pts, r: s.r.slice(), ...(s.t ? { t: s.t.slice() } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}), ...(s.gr ? { gr: 1 } : {}), ...(s.rn ? { rn: s.rn } : {}), ...(s.pb ? { pb: s.pb } : {}) });
   }
   const guides = [];
   for (const g of d.version >= 3 && Array.isArray(d.guides) ? d.guides : []) {
@@ -493,7 +497,7 @@ export function deserialize(text) {
       id: g.id, name: g.name.slice(0, 60), m: g.m.slice(), visible: g.visible !== false,
       opacity: isNum(g.opacity) ? Math.min(1, Math.max(0, g.opacity)) : 0.25,
       prim: typeof g.prim === 'string' ? g.prim : undefined, segs: isNum(g.segs) ? g.segs : undefined,
-      ...(g.sh ? { sh: { p: g.sh.p, d: g.sh.d, c: g.sh.c, o: g.sh.o } } : {}),
+      ...(g.sh ? { sh: { p: g.sh.p, d: g.sh.d, c: g.sh.c, o: g.sh.o, ...(g.sh.m ? { m: g.sh.m } : {}) } } : {}),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.slice() })),
     });
   }
@@ -516,7 +520,7 @@ export function hexToHsv(hex) {
   const h = d === 0 ? 0 : v === r ? 60 * (((g - b) / d + 6) % 6) : v === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
   return { h, s: v === 0 ? 0 : d / v, v };
 }
-export const BRUSHES = ['pen', 'ink', 'marker', 'glow'];
+export const BRUSHES = ['pen', 'ink', 'marker', 'oil', 'water', 'glow'];
 /** Pinceles guardados (entrada hostil de localStorage): valida y recorta a 24. */
 export function sanitizePresets(list) {
   if (!Array.isArray(list)) return [];
