@@ -44,7 +44,7 @@ input.num { width: 46px; text-align: center; font: 12px system-ui, sans-serif; c
 input.num:focus { border-color: var(--acc); outline: none; background: var(--field); }
 input.num::-webkit-inner-spin-button, input.num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
-.bar { position: fixed; bottom: calc(14px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+.bar { position: fixed; bottom: calc(86px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 14px; z-index: 2; }
 .bar > span:not(.sep) { display: inline-flex; align-items: center; gap: 2px; }
 .sep { width: 1px; height: 26px; background: var(--sepc); margin: 0 4px; }
@@ -129,6 +129,8 @@ input[type=color] { width: 44px; height: 32px; border: 0; padding: 0; background
 #recOverlay span { background: #c0392b; padding: 8px 16px; border-radius: 20px; font-weight: 600; }
 #top #viewFront, #top #viewSide, #top #viewTop { display: none; }
 #more3d { font-weight: 700; font-size: 13px; }
+#latheAxis { position: fixed; left: 50%; top: 0; bottom: 0; width: 0; border-left: 2px dashed #ff8a3d; z-index: 1; pointer-events: none; }
+#latheAxis span { position: absolute; top: 140px; left: 6px; font-size: 11px; color: #ff8a3d; white-space: nowrap; }
 #tools3d { display: flex; flex-direction: column; gap: 2px; }
 #tools3d[hidden] { display: none; }
 #lagoon { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); width: 0; height: 0; z-index: 4; }
@@ -147,7 +149,7 @@ body.clean #top, body.clean #tools, body.clean #brushCol, body.clean #planeChip,
 #brushes button { flex-direction: column; align-items: stretch; gap: 2px; padding: 6px; border-radius: 12px; background: var(--field); font-size: 12px; min-height: 0; }
 #brushes button.on { outline: 2px solid var(--acc); background: var(--field); color: var(--fg); }
 #brushes canvas { width: 100%; height: 48px; display: block; }
-#toast { position: fixed; bottom: 92px; left: 50%; transform: translateX(-50%); background: var(--bg); padding: 10px 16px;
+#toast { position: fixed; bottom: 150px; left: 50%; transform: translateX(-50%); background: var(--bg); padding: 10px 16px;
   border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 11; }
 #toast.show { opacity: 1; }
 

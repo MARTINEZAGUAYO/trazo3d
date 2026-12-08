@@ -7,7 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
-  resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, startEdge, primitivePatches, transformPatches, patchMesh,
+  resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, lathePatch, startEdge, primitivePatches, transformPatches, patchMesh,
   CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace,
 } from './core.js';
 
@@ -520,6 +520,25 @@ function finishGuideDraw(l) {
   run(addGuideCmd({ id: uid(), name: nextGuideName('Guía'), patches: [rulingPatch(A, B, 9)], m: IDENTITY.slice(), opacity: 0.14, visible: true }));
   toast('Guía creada: gira la vista y dibuja sobre ella');
 }
+/** Torno: eje vertical (Y) por el centro de la vista; el perfil se dibuja en el plano vertical que mira a la cámara. */
+function lathePlane() {
+  const d = camera.getWorldDirection(new THREE.Vector3());
+  if (Math.abs(d.y) > 0.95) return null;
+  d.y = 0;
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(d.normalize().negate(), controls.target);
+}
+function finishGuideLathe(l) {
+  const scr = smoothScreen(l.scr, 10, 8, 64);
+  if (!scr) return;
+  const plane = lathePlane();
+  if (!plane) return;
+  const prof = [];
+  for (const [x, y] of scr) { const p = castXY(x, y).ray.intersectPlane(plane, new THREE.Vector3()); if (p) prof.push(p.toArray()); }
+  let patch;
+  try { patch = lathePatch(prof, controls.target.toArray(), [0, 1, 0], 32); } catch { toast('Dibuja el perfil a un lado del eje'); return; }
+  run(addGuideCmd({ id: uid(), name: nextGuideName('Torno'), patches: [patch], m: IDENTITY.slice(), opacity: 0.14, visible: true }));
+  toast('Torno creado: dibuja sobre la pieza');
+}
 function finishGuideBend(l) {
   const g = guideById(state.activeGuide);
   const scr = smoothScreen(l.scr, 12, 6, 48);
@@ -987,12 +1006,13 @@ stage.addEventListener('pointerdown', (e) => {
   showSnap(sp);
 }, { capture: true });
 function startGuideGesture(e) {
-  const bend = state.guideMode === 'bend';
+  const bend = state.guideMode === 'bend', lathe = state.guideMode === 'lathe';
+  if (lathe && !lathePlane()) { toast('Gira la vista: el torno se dibuja de lado, no desde arriba'); return; }
   const g = guideById(state.activeGuide);
   if (bend && !g) { toast('Activa una guía dibujada para doblarla'); return; }
   if (bend && g.patches.length > 1) { toast('Las primitivas de varias caras no se doblan'); return; }
   const anchor = bend ? new THREE.Vector3(...startEdge(guidePatchesWorld(g)[0])[0]) : controls.target.clone();
-  const plane = viewPlaneThrough(anchor);
+  const plane = lathe ? lathePlane() : viewPlaneThrough(anchor);
   const p = castXY(e.clientX, e.clientY).ray.intersectPlane(plane, new THREE.Vector3());
   if (!p) return;
   const wpp = worldPerPixel(p);
@@ -1024,7 +1044,7 @@ const finish = (e, cancel) => {
   showSnap(null);
   if (l.mesh) { l.mesh.parent.remove(l.mesh); l.mesh.geometry.dispose(); }
   if (!cancel) {
-    if (l.guide) (state.guideMode === 'bend' ? finishGuideBend : finishGuideDraw)(l);
+    if (l.guide) ({ bend: finishGuideBend, lathe: finishGuideLathe }[state.guideMode] || finishGuideDraw)(l);
     else commitLive(l);
   }
   requestRender();
@@ -1339,6 +1359,7 @@ function selectTool(t) {
   if (t === 'draw') t = state.brush;
   if (BRUSHES.includes(t)) state.brush = t;
   state.tool = t;
+  syncLatheAxis();
   $$('#tools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === (BRUSHES.includes(t) ? 'draw' : t)));
   syncSize();
   const tags = new Set([t]);
@@ -1712,6 +1733,7 @@ $('#shapeFill').onclick = (e) => { state.shapeFill = !state.shapeFill; e.current
 $$('#subbar [data-erase]').forEach((b) => (b.onclick = () => setEraseMode(b.dataset.erase)));
 function setEraseMode(m) { state.eraseMode = m; $$('#subbar [data-erase]').forEach((b) => b.classList.toggle('on', b.dataset.erase === m)); }
 $$('#subbar [data-gmode]').forEach((b) => (b.onclick = () => setGuideMode(b.dataset.gmode, true)));
+function syncLatheAxis() { $('#latheAxis').hidden = !(state.tool === 'guide' && state.guideMode === 'lathe'); }
 function setGuideMode(m, hint) {
   state.guideMode = m;
   $$('#subbar [data-gmode]').forEach((b) => b.classList.toggle('on', b.dataset.gmode === m));
@@ -1720,7 +1742,9 @@ function setGuideMode(m, hint) {
     if (m === 'move' && !activeGuideObj()) toast('Primero crea o activa una guía');
     else if (m === 'draw') toast('Dibuja una curva: la guía sale perpendicular a la vista');
     else if (m === 'bend') toast('Dibuja el recorrido: la guía se dobla desde su borde naranja');
+    else if (m === 'lathe') toast('Torno: dibuja medio perfil a un lado de la línea del eje');
   }
+  syncLatheAxis();
   updateGizmo();
 }
 $$('#subbar [data-prim]').forEach((b) => (b.onclick = () => createPrimitive(b.dataset.prim)));

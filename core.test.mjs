@@ -378,3 +378,22 @@ test('lápiz: rn (radio nominal → oscuridad por presión) ida y vuelta, escala
     assert.equal(deserialize(JSON.stringify(j)).dropped, 1, JSON.stringify(bad));
   }
 });
+import { lathePatch } from './core.js';
+test('lathePatch: radios y alturas conservados, costura cerrada, columna 0 = perfil; degenerados fallan', () => {
+  const c = [1, 2, 3], a = [0, 1, 0];
+  const prof = [[1.5, 2, 3], [2, 3, 3], [1.2, 4, 3]];
+  const p = lathePatch(prof, c, a, 16);
+  assert.equal(p.rows, 3); assert.equal(p.cols, 17);
+  for (let i = 0; i < 3; i++) {
+    const rho = Math.abs(prof[i][0] - c[0]);
+    for (let j = 0; j < 17; j++) {
+      const q = patchPoint(p, i, j);
+      assert.ok(near(Math.hypot(q[0] - c[0], q[2] - c[2]), rho) && near(q[1], prof[i][1]), `${i},${j}`);
+    }
+    assert.deepEqual(patchPoint(p, i, 16).map((x) => Math.round(x * 1e9)), patchPoint(p, i, 0).map((x) => Math.round(x * 1e9)));
+    assert.ok(patchPoint(p, i, 0).every((x, k) => near(x, prof[i][k])));
+  }
+  assert.throws(() => lathePatch([[1.5, 2, 3]], c, a, 16));
+  assert.throws(() => lathePatch([[1, 2, 3], [1, 5, 3]], c, a, 16)); // todo sobre el eje
+  assert.throws(() => lathePatch(prof, c, [0, 2, 0], 16)); // eje no unitario
+});

@@ -103,6 +103,8 @@
   <div class="row"><button id="tSkip">Saltar</button><button id="tNext" class="primary">Siguiente</button></div>
 </div></div>
 
+<div id="latheAxis" hidden><span>eje del torno</span></div>
+
 <div id="subbar" class="bar" hidden>
   <span class="sub" data-for="shape">
     <button data-shape="line" data-icon="line" title="Línea"></button>
@@ -118,6 +120,7 @@
   <span class="sub" data-for="guide">
     <button data-gmode="draw" title="Dibuja una curva: la guía se crea perpendicular a la vista">Dibujar</button>
     <button data-gmode="bend" title="Dobla la guía activa desde su borde naranja">Doblar</button>
+    <button data-gmode="lathe" title="Torno: dibuja medio perfil y gira alrededor del eje vertical">Torno</button>
     <button data-gmode="move" data-icon="move" title="Mover / rotar / escalar la guía"></button>
     <span class="sep"></span>
     <button data-prim="cube" title="Cubo">Cubo</button>

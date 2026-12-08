@@ -308,6 +308,26 @@ export function sweepPatch(profile, path) {
   if (profile.length < 2 || path.length < 2) throw new Error('sweepPatch: entrada inválida');
   return makePatch(path.length, profile.length, (i, j) => add(profile[j], sub(path[i], path[0])));
 }
+/**
+ * Torno: gira el perfil alrededor del eje {c, a} (a unitario). Fila i = punto i del perfil, columna j = ángulo 2πj/segs;
+ * la última columna repite la primera (costura cerrada). La columna 0 es el perfil (si es coplanar con el eje).
+ */
+export function lathePatch(profile, c, a, segs = 24) {
+  if (profile.length < 2 || Math.abs(Math.hypot(...a) - 1) > 1e-9 || !(segs >= 3)) throw new Error('lathePatch: entrada inválida');
+  const H = profile.map((p) => dot(sub(p, c), a));
+  const W = profile.map((p, i) => sub(sub(p, c), scale(a, H[i])));
+  const R = W.map((w) => Math.hypot(...w));
+  const rmax = Math.max(...R);
+  if (!(rmax > 1e-9)) throw new Error('lathePatch: el perfil está sobre el eje');
+  const e1 = norm(W[R.indexOf(rmax)]), e2 = cross(a, e1);
+  const n = Math.round(segs);
+  return makePatch(profile.length, n + 1, (i, j) => {
+    if (j === n) j = 0;
+    // ángulo propio del punto respecto a e1 (perfil no coplanar se respeta en la columna 0)
+    const t0 = R[i] > 1e-12 ? Math.atan2(dot(W[i], e2), dot(W[i], e1)) : 0, t = t0 + (2 * Math.PI * j) / n;
+    return add(add(c, scale(a, H[i])), add(scale(e1, R[i] * Math.cos(t)), scale(e2, R[i] * Math.sin(t))));
+  });
+}
 /** Borde inicial (fila 0) del primer parche: la "línea naranja". */
 export const startEdge = (patch) => Array.from({ length: patch.cols }, (_, j) => P(patch, 0, j));
 /** Primitivas unitarias (caben en [-1,1]³). */
