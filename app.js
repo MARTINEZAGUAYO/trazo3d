@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   buildTube, dist, taper, planeBasis, rectPoints, ellipsePoints, transformStroke, mirrorAll, nearest2D,
   resample, chaikin, recognize, circle2D, splitStroke, rulingPatch, sweepPatch, lathePatch, startEdge, primitivePatches, transformPatches, patchMesh,
-  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace,
+  CommandStack, serialize, deserialize, defaultLayer, FILL_KINDS, IDENTITY, dot, refineTris, hsvToHex, hexToHsv, sanitizePresets, BRUSHES, strokeStyle, MATS, NO_PATTERN, PATTERNS, GLOW_KINDS, fitSun, pickAutoPlane, viewCubeFace, SHADE_PATTERNS,
 } from './core.js';
 
 const $ = (s) => document.querySelector(s);
@@ -34,6 +34,7 @@ const ICONS = {
   magnet: 'M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4', drop: 'M14 4l6 6-2 2-6-6z M12 8l-8 8v4h4l8-8',
   pressure: 'M3 18c3 0 4-2 6-6s3-6 5-6 3 3 4 6 2 6 3 6 M3 21h18', inject: 'M18 3l3 3 M16 5l3 3 M17.5 6.5l-9 9 M7 13l4 4 M8.5 15.5L4 20',
   presets: 'M5 4h14v16l-7-4-7 4z',
+  bulb: 'M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z',
   full: 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5', palette: 'M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2 1.5-2H18a3 3 0 0 0 3-3c0-6-4-11-9-11z M7.5 11.5h.01 M10 7.5h.01 M15 7.5h.01',
 };
 const icon = (k) => `<svg viewBox="0 0 24 24"><path d="${ICONS[k]}"/></svg>`;
@@ -110,7 +111,25 @@ for (const [k, color] of [['x', 0xff5050], ['y', 0x50ff78], ['z', 0x50a0ff]]) {
 }
 
 // Luces: solo afectan al material «sombreado»
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a96, 1.6);
+scene.add(hemi);
+// Bombilla de lámpara: luz puntual con sombras (los calados proyectan su dibujo) + esfera que brilla (bloom)
+const LAMP_TEMPS = { warm: 0xffb066, neutral: 0xffe2c0, cold: 0xdce8ff };
+const bulbLight = new THREE.PointLight(0xffb066, 0, 0, 2);
+bulbLight.castShadow = true;
+bulbLight.shadow.mapSize.set(1024, 1024);
+bulbLight.shadow.bias = -0.002;
+const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshBasicMaterial());
+const bulb = new THREE.Group();
+bulb.add(bulbLight, bulbMesh);
+bulb.visible = false;
+scene.add(bulb);
+const nightFloor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshLambertMaterial({ color: 0x8a8a92 }));
+nightFloor.rotation.x = -Math.PI / 2;
+nightFloor.position.y = -0.002;
+nightFloor.receiveShadow = true;
+nightFloor.visible = false;
+scene.add(nightFloor);
 const sun = new THREE.DirectionalLight(0xffffff, 1.8);
 sun.position.set(3, 6, 4);
 sun.castShadow = true;
@@ -137,8 +156,9 @@ function fitShadows() {
   c.updateProjectionMatrix();
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = f.half * 0.004;
-  renderer.shadowMap.enabled = state.shadows;
-  shadowFloor.visible = state.shadows;
+  renderer.shadowMap.enabled = state.shadows || state.lamp.on;
+  sun.castShadow = state.shadows;
+  shadowFloor.visible = state.shadows && !(state.lamp.on && state.lamp.night);
 }
 
 const strokeRoot = new THREE.Group();
@@ -175,6 +195,7 @@ const state = {
   plane: { key: 'front', yaw: 0, tilt: 0, pivot: new THREE.Vector3(), viewQ: new THREE.Quaternion(), auto: true },
   activeLayer: 'l1',
   shadows: true, sun: { az: 35, el: 55 },
+  lamp: { on: false, pos: null, r: 1, dy: 0, k: 1, temp: 'warm', night: true },
 };
 let layers = [defaultLayer()];
 let guides = [];
@@ -204,6 +225,7 @@ function applyTheme(light) {
   floorGrid.material.needsUpdate = workGrid.material.needsUpdate = true;
   for (const k in state.color) if (state.color[k] === other.ink) state.color[k] = T.ink; // tinta por defecto visible sobre el fondo
   updateSwatch();
+  syncLamp();
   requestRender();
 }
 
@@ -412,11 +434,10 @@ function usePlane(key) {
 /** Visibilidad de ayudas según rejilla, guía activa y espejo. */
 function updateHelpers() {
   const show = $('#grid').checked;
-  floorGrid.visible = show;
+  floorGrid.visible = show && !(state.lamp.on && state.lamp.pos && state.lamp.night);
   workGrid.visible = sheet.visible = planeHandle.visible = show && state.activeGuide === 'plane';
   groundLine.visible = groundLine.visible && workGrid.visible;
   tintPlane();
-  guideRoot.visible = show;
   for (const k of 'xyz') mirrorVis[k].visible = show && state.mirror.on && state.mirror[k];
   for (const g of guides) styleGuide(g);
   requestRender();
@@ -438,6 +459,18 @@ function buildGuideObj(g) {
   const lineObj = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: 0x9fb4ff, transparent: true, depthWrite: false }));
   const holder = new THREE.Group();
   holder.add(mesh, lineObj);
+  let shade = null;
+  if (g.sh) {
+    const sg = geo.clone();
+    sg.setAttribute('uv', new THREE.BufferAttribute(patchMesh(g.patches).uvs, 2));
+    sg.computeVertexNormals();
+    let tex = shadeTexture(g.sh.p);
+    if (tex) { tex = tex.clone(); tex.needsUpdate = true; tex.repeat.set(...shadeRepeat(g.patches[0], g.sh.d)); }
+    const mat = new THREE.MeshLambertMaterial({ color: g.sh.c, side: THREE.DoubleSide, alphaMap: tex, alphaTest: tex ? 0.5 : 0, transparent: g.sh.o < 1, opacity: g.sh.o });
+    shade = new THREE.Mesh(sg, mat);
+    shade.castShadow = shade.receiveShadow = true;
+    holder.add(shade);
+  }
   let edge = null;
   if (g.patches.length === 1) {
     edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints(startEdge(g.patches[0]).map((p) => new THREE.Vector3(...p))), new THREE.LineBasicMaterial({ color: 0xff9a2e }));
@@ -445,16 +478,18 @@ function buildGuideObj(g) {
   }
   new THREE.Matrix4().fromArray(g.m).decompose(holder.position, holder.quaternion, holder.scale);
   holder.updateMatrixWorld(true);
-  return { holder, mesh, lines: lineObj, edge };
+  return { holder, mesh, lines: lineObj, edge, shade };
 }
 function styleGuide(g) {
   const o = guideObjs.get(g.id);
   if (!o) return;
   const active = state.activeGuide === g.id;
+  const show = $('#grid').checked;
   o.holder.visible = g.visible;
-  o.mesh.material.opacity = g.opacity * (active ? 1 : 0.35);
-  o.lines.material.opacity = Math.min(1, (g.opacity * 1.6 + 0.12) * (active ? 1 : 0.3));
-  if (o.edge) o.edge.visible = active;
+  o.mesh.material.opacity = g.sh || !show ? 0 : g.opacity * (active ? 1 : 0.35); // invisible pero se puede dibujar encima
+  o.lines.visible = show;
+  o.lines.material.opacity = Math.min(1, (g.opacity * 1.6 + 0.12) * (active ? 1 : 0.3)) * (g.sh ? 0.5 : 1);
+  if (o.edge) o.edge.visible = show && active;
 }
 function addGuideObj(g) {
   const o = buildGuideObj(g);
@@ -470,6 +505,7 @@ function removeGuideObj(id) {
   o.mesh.geometry.dispose();
   o.lines.geometry.dispose();
   o.edge?.geometry.dispose();
+  if (o.shade) { o.shade.geometry.dispose(); o.shade.material.alphaMap?.dispose(); o.shade.material.dispose(); }
   guideObjs.delete(id);
 }
 const guidePatchesWorld = (g) => transformPatches(g.patches, g.m);
@@ -1351,7 +1387,7 @@ $('#view3d').onclick = () => view([1, 0.6, 1.4]);
 $('#ortho').onclick = () => setOrtho(!state.ortho);
 
 // ---------- UI ----------
-const PANELS = ['planePanel', 'brushList', 'colorPanel', 'presetPanel', 'layersPanel', 'menu', 'mirrorPanel'];
+const PANELS = ['planePanel', 'brushList', 'colorPanel', 'presetPanel', 'layersPanel', 'menu', 'mirrorPanel', 'lampPanel'];
 function closePanels(except) { PANELS.forEach((id) => { if (id !== except) $('#' + id).hidden = true; }); }
 $$('[data-panel]').forEach((b) => (b.onclick = () => togglePanel(b.dataset.panel)));
 
@@ -1535,7 +1571,141 @@ function dragGesture(el, onMove, onStart, onEnd, onTap) {
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
   el.addEventListener('click', (e) => { if (el.dataset.dragged) { e.stopImmediatePropagation(); e.preventDefault(); return; } if (onTap) onTap(); }, true);
 }
-function togglePanel(id) { const p = $('#' + id); closePanels(id); p.hidden = !p.hidden; if (id === 'colorPanel' && !p.hidden) drawWheel(); if (id === 'presetPanel' && !p.hidden) renderPresets(); if (id === 'brushList' && !p.hidden) drawBrushPreviews(); }
+function togglePanel(id) { const p = $('#' + id); closePanels(id); p.hidden = !p.hidden; if (id === 'colorPanel' && !p.hidden) drawWheel(); if (id === 'presetPanel' && !p.hidden) renderPresets(); if (id === 'brushList' && !p.hidden) drawBrushPreviews(); if (id === 'lampPanel' && !p.hidden) { syncShadeUI(); syncLampUI(); } }
+
+// ---------- Pantallas caladas (guía vista como pieza) y luz de lámpara ----------
+const shadeTexCache = new Map();
+/** Tesela del calado (blanco = material, negro = hueco), repetible. */
+function shadeTexture(p) {
+  if (p === 'plain') return null;
+  if (shadeTexCache.has(p)) return shadeTexCache.get(p);
+  const N = 256, cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, N, N); g.fillStyle = '#000';
+  if (p === 'holes') { g.beginPath(); g.arc(N / 2, N / 2, N * 0.28, 0, Math.PI * 2); g.fill(); }
+  else if (p === 'slots') { g.beginPath(); g.roundRect(N * 0.36, N * 0.08, N * 0.28, N * 0.84, N * 0.14); g.fill(); }
+  else if (p === 'diamond') { g.beginPath(); g.moveTo(N / 2, N * 0.1); g.lineTo(N * 0.9, N / 2); g.lineTo(N / 2, N * 0.9); g.lineTo(N * 0.1, N / 2); g.fill(); }
+  else {
+    const img = g.getImageData(0, 0, N, N), d = img.data;
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const S = Array.from({ length: 7 }, () => [rnd(), rnd()]), seeds = [];
+    for (const [x, y] of S) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) seeds.push([x + a, y + b]);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const u = x / N, v = y / N;
+      let hole;
+      if (p === 'waves') hole = Math.abs(((v + 0.12 * Math.sin(2 * Math.PI * u)) % 1 + 1) % 1 - 0.5) < 0.17;
+      else {
+        let f1 = 9, f2 = 9;
+        for (const [sx, sy] of seeds) { const q = Math.hypot(u - sx, v - sy); if (q < f1) { f2 = f1; f1 = q; } else if (q < f2) f2 = q; }
+        hole = f2 - f1 > 0.07;
+      }
+      if (hole) { const o = (y * N + x) * 4; d[o] = d[o + 1] = d[o + 2] = 0; }
+    }
+    g.putImageData(img, 0, 0);
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  shadeTexCache.set(p, t);
+  return t;
+}
+/** Repeticiones: d por vuelta; a lo largo del perfil, las que mantienen la tesela ~cuadrada. */
+function shadeRepeat(p, d) {
+  const P = (i, j) => { const o = (i * p.cols + j) * 3; return p.pos.slice(o, o + 3); };
+  let Lu = 0, Lv = 0;
+  for (let i = 0; i < p.rows; i++) for (let j = 1; j < p.cols; j++) Lu += dist(P(i, j), P(i, j - 1));
+  for (let j = 0; j < p.cols; j++) for (let i = 1; i < p.rows; i++) Lv += dist(P(i, j), P(i - 1, j));
+  Lu /= p.rows; Lv /= p.cols;
+  return [d, Math.max(1, Math.round((d * Lv) / Math.max(Lu, 1e-9)))];
+}
+const DEF_SHADE = { p: 'holes', d: 12, c: '#f3ead8', o: 1 };
+const activeGuideData = () => (state.activeGuide === 'plane' ? null : guideById(state.activeGuide));
+function setSh(g, sh) {
+  if (sh) g.sh = { ...sh }; else delete g.sh;
+  removeGuideObj(g.id); addGuideObj(g); updateGizmo(); syncLamp(); requestRender();
+}
+const shadeCmd = (g, before, after) => ({ do: () => setSh(g, after), undo: () => setSh(g, before) });
+let shadeEdit = null;
+/** Cambia la pantalla de la guía activa: en vivo (commit=false) o como un comando con deshacer. */
+function editShade(patch, commit) {
+  const g = activeGuideData();
+  if (!g) { toast('Activa primero una guía (por ejemplo un torno)'); syncShadeUI(); return; }
+  if (!shadeEdit || shadeEdit.g !== g) shadeEdit = { g, before: g.sh ? { ...g.sh } : null };
+  const after = patch === null ? null : { ...(g.sh || DEF_SHADE), ...patch };
+  if (commit) { run(shadeCmd(g, shadeEdit.before, after)); shadeEdit = null; } else setSh(g, after);
+  syncShadeUI();
+}
+function syncShadeUI() {
+  const g = activeGuideData(), sh = g?.sh, v = sh || DEF_SHADE;
+  $('#shadeBox').classList.toggle('off', !g);
+  $('#shadeHint').textContent = g ? `Guía: ${g.name}` : 'Activa una guía (por ejemplo un torno) para verla como pantalla';
+  $('#shadeOn').checked = !!sh;
+  $$('#shadePats [data-sp]').forEach((b) => b.classList.toggle('on', !!sh && b.dataset.sp === sh.p));
+  $('#shadeD').value = v.d; $('#shadeDOut').value = v.d;
+  $('#shadeO').value = v.o; $('#shadeOOut').value = `${Math.round(v.o * 100)}%`;
+  $('#shadeC').value = v.c;
+}
+$('#shadeOn').onchange = (e) => editShade(e.target.checked ? {} : null, true);
+$('#shadePats').onclick = (e) => { const b = e.target.closest('[data-sp]'); if (b) editShade({ p: b.dataset.sp }, true); };
+for (const [id, key] of [['shadeD', 'd'], ['shadeO', 'o'], ['shadeC', 'c']]) {
+  $('#' + id).oninput = (e) => editShade({ [key]: key === 'c' ? e.target.value : +e.target.value }, false);
+  $('#' + id).onchange = (e) => editShade({ [key]: key === 'c' ? e.target.value : +e.target.value }, true);
+}
+/** Lámpara: posición, color, intensidad y ambiente de noche. Las pantallas brillan un poco (luz que las atraviesa). */
+function syncLamp() {
+  const L = state.lamp, on = L.on && !!L.pos, night = on && L.night;
+  bulb.visible = on;
+  if (on) bulb.position.fromArray(L.pos).y += L.dy * L.r;
+  const col = new THREE.Color(LAMP_TEMPS[L.temp]);
+  bulbLight.color.copy(col);
+  bulbLight.intensity = on ? L.k * 5 * L.r * L.r : 0;
+  bulbLight.shadow.camera.near = L.r * 0.02;
+  bulbLight.shadow.camera.far = L.r * 80;
+  bulbLight.shadow.camera.updateProjectionMatrix();
+  bulbMesh.scale.setScalar(L.r * 0.1);
+  bulbMesh.material.color.copy(col).multiplyScalar(2);
+  scene.background.setHex(night ? 0x0b0b0e : THEMES[state.light ? 'light' : 'dark'].bg);
+  for (const m of matCache.values()) if (m.userData.cutout) m.color.copy(scene.background);
+  hemi.intensity = night ? 0.12 : 1.6;
+  sun.intensity = night ? 0 : 1.8;
+  nightFloor.visible = night;
+  floorGrid.visible = $('#grid').checked && !night;
+  for (const o of guideObjs.values()) if (o.shade) o.shade.material.emissive.copy(o.shade.material.color).multiply(col).multiplyScalar(on ? 0.22 * L.k : 0);
+  shadowDirty = true;
+  requestRender();
+}
+function placeLamp() {
+  const g = activeGuideData(), o = g && guideObjs.get(g.id);
+  const box = o ? new THREE.Box3().setFromObject(o.mesh) : new THREE.Box3();
+  if (!box.isEmpty()) {
+    const s = box.getSize(new THREE.Vector3());
+    state.lamp.pos = box.getCenter(new THREE.Vector3()).toArray();
+    state.lamp.r = Math.max(0.02, Math.max(s.x, s.y, s.z) / 2);
+  } else { state.lamp.pos = controls.target.toArray(); state.lamp.r = halfHeight() * 0.3; }
+  state.lamp.dy = 0;
+}
+function syncLampUI() {
+  const L = state.lamp;
+  $('#lampOn').checked = L.on; $('#lampNight').checked = L.night;
+  $('#lampK').value = L.k; $('#lampKOut').value = `${Math.round(L.k * 100)}%`;
+  $('#lampY').value = L.dy; $('#lampYOut').value = L.dy.toFixed(2);
+  $$('#lampTemps [data-temp]').forEach((b) => b.classList.toggle('on', b.dataset.temp === L.temp));
+  $('#lampBtn').classList.toggle('on', L.on);
+}
+const lampChanged = () => { syncLamp(); syncLampUI(); saveViewSoon(); };
+$('#lampOn').onchange = (e) => {
+  state.lamp.on = e.target.checked;
+  if (state.lamp.on && (!state.lamp.pos || activeGuideData())) placeLamp();
+  if (state.lamp.on) toast(state.lamp.night ? 'Bombilla encendida: dibuja con material Sombreado para ver la luz' : 'Bombilla encendida');
+  lampChanged();
+};
+$('#lampPlace').onclick = () => { placeLamp(); state.lamp.on = true; lampChanged(); };
+$('#lampNight').onchange = (e) => { state.lamp.night = e.target.checked; lampChanged(); };
+$('#lampK').oninput = (e) => { state.lamp.k = +e.target.value; lampChanged(); };
+$('#lampY').oninput = (e) => { state.lamp.dy = +e.target.value; lampChanged(); };
+$('#lampTemps').onclick = (e) => { const b = e.target.closest('[data-temp]'); if (b) { state.lamp.temp = b.dataset.temp; lampChanged(); } };
 
 // ---------- Interfaz estilo SketchBook: menú rápido radial, puck, herramientas 3D, pantalla limpia ----------
 const RING_R = 108;
@@ -1870,8 +2040,10 @@ function download(href, name) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-const HELPERS = [workGrid, floorGrid, hoverDot, snapDot, tcHelper, guideRoot, ...Object.values(mirrorVis)];
+const HELPERS0 = [workGrid, floorGrid, hoverDot, snapDot, tcHelper, sheet, groundLine, planeHandle, ...Object.values(mirrorVis)];
+let HELPERS = HELPERS0;
 function cleanView(on) {
+  if (on) HELPERS = [...HELPERS0, ...[...guideObjs.values()].flatMap((o) => [o.mesh, o.lines, ...(o.edge ? [o.edge] : [])])]; // ayudas de guía, no sus pantallas
   if (on) { cleanView.saved = HELPERS.map((o) => o.visible); HELPERS.forEach((o) => (o.visible = false)); for (const s of strokes.values()) s.mesh.material = matFor(s.data); }
   else { HELPERS.forEach((o, i) => (o.visible = cleanView.saved[i])); refreshSelection(); }
 }
@@ -1980,7 +2152,7 @@ const saveViewSoon = debounce(() => {
   kv('readwrite', 'view', {
     cam: persp.position.toArray(), target: controls.target.toArray(), fov: persp.fov, ortho: state.ortho, orthoCam: ortho.position.toArray(), orthoH: ortho.top, orthoZoom: ortho.zoom,
     plane: { key: P.key, yaw: P.yaw, tilt: P.tilt, pivot: P.pivot.toArray(), viewQ: P.viewQ.toArray(), auto: P.auto }, activeLayer: state.activeLayer, activeGuide: state.activeGuide,
-    mirror: { ...state.mirror }, shadows: state.shadows, sun: { ...state.sun },
+    mirror: { ...state.mirror }, shadows: state.shadows, sun: { ...state.sun }, lamp: { ...state.lamp },
     brush: { brush: state.brush, size: { ...state.size }, color: { ...state.color }, opacity: { ...state.opacity }, mat: { ...state.mat }, pat: JSON.parse(JSON.stringify(state.pat)), pressure: state.pressure, stab: state.stab, light: state.light },
   }).catch(() => {});
 }, 800);
@@ -2026,11 +2198,18 @@ async function restore() {
       if (typeof v.shadows === 'boolean') state.shadows = v.shadows;
       if (Number.isFinite(v.sun?.az)) state.sun.az = clamp(v.sun.az, -180, 180);
       if (Number.isFinite(v.sun?.el)) state.sun.el = clamp(v.sun.el, 5, 90);
+      const L = v.lamp;
+      if (L && typeof L === 'object') Object.assign(state.lamp, {
+        on: L.on === true, night: L.night !== false, temp: L.temp in LAMP_TEMPS ? L.temp : 'warm',
+        k: Number.isFinite(L.k) ? clamp(L.k, 0.1, 3) : 1, r: Number.isFinite(L.r) && L.r > 0 ? L.r : 1, dy: Number.isFinite(L.dy) ? clamp(L.dy, -1, 1) : 0,
+        pos: Array.isArray(L.pos) && L.pos.length === 3 && L.pos.every(Number.isFinite) ? L.pos : null,
+      });
     }
   } catch (e) { toast('No se pudo cargar el dibujo guardado: ' + e.message); }
   restored = true;
   applyTheme(state.light);
   syncSun();
+  syncLamp(); syncLampUI();
   updateCube();
   let seen = false; try { seen = !!localStorage.getItem('trazo3d-tut'); } catch { /* sin almacenamiento */ }
   if (!seen) showTutorial(0);

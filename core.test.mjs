@@ -397,3 +397,22 @@ test('lathePatch: radios y alturas conservados, costura cerrada, columna 0 = per
   assert.throws(() => lathePatch([[1, 2, 3], [1, 5, 3]], c, a, 16)); // todo sobre el eje
   assert.throws(() => lathePatch(prof, c, [0, 2, 0], 16)); // eje no unitario
 });
+import { SHADE_PATTERNS, validShade } from './core.js';
+test('pantalla de guía: sh ida y vuelta; inválida descarta la guía; patchMesh da UV en [0,1]', () => {
+  const g = { id: 'g1', name: 'Torno 1', m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], opacity: 0.14, visible: true,
+    patches: [lathePatch([[1, 0, 0], [1.5, 1, 0], [0.8, 2, 0]], [0, 0, 0], [0, 1, 0], 8)] };
+  const sh = { p: 'holes', d: 12, c: '#f0e6d2', o: 0.9 };
+  const back = deserialize(serialize([], L, [{ ...g, sh }, { ...g, id: 'g2' }])).guides;
+  assert.deepEqual(back[0].sh, sh); assert.equal(back[1].sh, undefined);
+  for (const bad of [{ p: 'stars', d: 12, c: '#ffffff', o: 1 }, { p: 'holes', d: 0, c: '#ffffff', o: 1 }, { p: 'holes', d: 12, c: 'red', o: 1 }, { p: 'holes', d: 12, c: '#ffffff', o: 0 }]) {
+    assert.ok(!validShade(bad), JSON.stringify(bad));
+    const j = JSON.parse(serialize([], L, [g])); j.guides[0].sh = bad;
+    assert.equal(deserialize(JSON.stringify(j)).dropped, 1);
+  }
+  assert.ok(SHADE_PATTERNS.includes('plain') && SHADE_PATTERNS.includes('voronoi'));
+  const m = patchMesh(g.patches);
+  assert.equal(m.uvs.length, (m.positions.length / 3) * 2);
+  assert.ok(m.uvs.every((x) => x >= 0 && x <= 1));
+  assert.deepEqual([m.uvs[0], m.uvs[1]], [0, 0]);
+  assert.deepEqual([...m.uvs.slice(-2)], [1, 1]);
+});

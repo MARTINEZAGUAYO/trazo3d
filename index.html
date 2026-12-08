@@ -38,6 +38,7 @@
     <button id="redo" data-icon="redo" title="Rehacer (toque con 3 dedos)" disabled></button>
   </div>
   <div class="group">
+    <button id="lampBtn" data-icon="bulb" title="Luz y pantalla de lámpara" data-panel="lampPanel"></button>
     <button id="layersBtn" data-icon="layers" title="Capas y guías" data-panel="layersPanel"></button>
     <button id="menuBtn" data-icon="menu" title="Menú" data-panel="menu"></button>
   </div>
@@ -221,6 +222,28 @@
   <button id="addLayer" data-icon="plus">Nueva capa</button>
   <div class="ptitle">Guías</div>
   <div id="guideList"></div>
+</div>
+
+<div id="lampPanel" class="panel" hidden>
+  <div class="ptitle">Luz de lámpara</div>
+  <label class="check"><input type="checkbox" id="lampOn"> Encender bombilla</label>
+  <button id="lampPlace" data-icon="bulb">Poner dentro de la guía activa</button>
+  <label>Intensidad <input id="lampK" type="range" min="0.1" max="3" step="0.05"><output id="lampKOut"></output></label>
+  <label>Altura <input id="lampY" type="range" min="-1" max="1" step="0.02"><output id="lampYOut"></output></label>
+  <div id="lampTemps" class="chips"><button data-temp="warm">Cálida</button><button data-temp="neutral">Neutra</button><button data-temp="cold">Fría</button></div>
+  <label class="check"><input type="checkbox" id="lampNight"> Ambiente de noche</label>
+  <div class="ptitle">Pantalla</div>
+  <div id="shadeBox">
+    <div id="shadeHint" class="help"></div>
+    <label class="check"><input type="checkbox" id="shadeOn"> Ver la guía como pantalla</label>
+    <div id="shadePats" class="chips">
+      <button data-sp="plain">Lisa</button><button data-sp="holes">Agujeros</button><button data-sp="slots">Ranuras</button>
+      <button data-sp="diamond">Rombos</button><button data-sp="voronoi">Orgánico</button><button data-sp="waves">Ondas</button>
+    </div>
+    <label>Densidad <input id="shadeD" type="range" min="3" max="40" step="1"><output id="shadeDOut"></output></label>
+    <label>Opacidad <input id="shadeO" type="range" min="0.2" max="1" step="0.05"><output id="shadeOOut"></output></label>
+    <label>Color <input id="shadeC" type="color"><span></span></label>
+  </div>
 </div>
 
 <div id="menu" class="panel" hidden>

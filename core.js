@@ -369,19 +369,20 @@ export function transformPatches(patches, m) {
 export function patchMesh(patches) {
   let V = 0;
   for (const p of patches) V += p.rows * p.cols;
-  const positions = new Float32Array(V * 3), idx = [], lines = [];
+  const positions = new Float32Array(V * 3), uvs = new Float32Array(V * 2), idx = [], lines = [];
   let base = 0;
   for (const p of patches) {
     positions.set(p.pos, base * 3);
     const at = (i, j) => base + i * p.cols + j;
     for (let i = 0; i < p.rows; i++) for (let j = 0; j < p.cols; j++) {
+      uvs[at(i, j) * 2] = j / (p.cols - 1); uvs[at(i, j) * 2 + 1] = i / (p.rows - 1); // u = columnas (vuelta del torno), v = filas (perfil)
       if (i < p.rows - 1 && j < p.cols - 1) idx.push(at(i, j), at(i + 1, j), at(i, j + 1), at(i, j + 1), at(i + 1, j), at(i + 1, j + 1));
       if (j < p.cols - 1) lines.push(at(i, j), at(i, j + 1));
       if (i < p.rows - 1) lines.push(at(i, j), at(i + 1, j));
     }
     base += p.rows * p.cols;
   }
-  return { positions, indices: new Uint32Array(idx), lines: new Uint32Array(lines) };
+  return { positions, uvs, indices: new Uint32Array(idx), lines: new Uint32Array(lines) };
 }
 
 // ---- Serialización ----
@@ -414,7 +415,7 @@ export function serialize(strokes, layers, guides = []) {
   return JSON.stringify({
     format: FORMAT, version: VERSION,
     layers: layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
-    guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
+    guides: guides.map((g) => ({ id: g.id, name: g.name, opacity: g.opacity, visible: g.visible, prim: g.prim, segs: g.segs, ...(g.sh ? { sh: { ...g.sh } } : {}), m: g.m.map((x) => Math.round(x * 1e6) / 1e6),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.map(q) })) })),
     strokes: strokes.map((s) => ({ id: s.id, kind: s.kind, color: s.color, o: s.o ?? 1, layer: s.layer, n: s.n.map(q), p: s.pts.flat().map(q), r: s.r.map(q), ...(s.t ? { t: s.t } : {}), ...(s.mt ? { mt: s.mt } : {}), ...(s.pt ? { pt: { t: s.pt.t, k: s.pt.k, a: s.pt.a, c: s.pt.c } } : {}), ...(s.gr ? { gr: 1 } : {}), ...(s.rn ? { rn: q(s.rn) } : {}) })),
   });
@@ -435,7 +436,12 @@ function validStroke(s) {
   }
   return false;
 }
+/** Pantalla: la guía se ve como pieza sólida calada. p: patrón, d: repeticiones por vuelta, c: color, o: opacidad. */
+export const SHADE_PATTERNS = ['plain', 'holes', 'slots', 'diamond', 'voronoi', 'waves'];
+export const validShade = (sh) => !!sh && SHADE_PATTERNS.includes(sh.p) && isNum(sh.d) && sh.d >= 1 && sh.d <= 64
+  && typeof sh.c === 'string' && /^#[0-9a-f]{6}$/i.test(sh.c) && isNum(sh.o) && sh.o > 0 && sh.o <= 1;
 function validGuide(g) {
+  if (g && g.sh !== undefined && !validShade(g.sh)) return false;
   if (!g || typeof g.id !== 'string' || typeof g.name !== 'string' || !Array.isArray(g.m) || g.m.length !== 16 || !g.m.every(isNum)) return false;
   if (!Array.isArray(g.patches) || !g.patches.length) return false;
   return g.patches.every((p) => p && Number.isInteger(p.rows) && Number.isInteger(p.cols) && p.rows >= 2 && p.cols >= 2
@@ -471,6 +477,7 @@ export function deserialize(text) {
       id: g.id, name: g.name.slice(0, 60), m: g.m.slice(), visible: g.visible !== false,
       opacity: isNum(g.opacity) ? Math.min(1, Math.max(0, g.opacity)) : 0.25,
       prim: typeof g.prim === 'string' ? g.prim : undefined, segs: isNum(g.segs) ? g.segs : undefined,
+      ...(g.sh ? { sh: { p: g.sh.p, d: g.sh.d, c: g.sh.c, o: g.sh.o } } : {}),
       patches: g.patches.map((p) => ({ rows: p.rows, cols: p.cols, pos: p.pos.slice() })),
     });
   }
